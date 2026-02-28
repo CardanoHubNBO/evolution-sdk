@@ -92,6 +92,66 @@ type Amount = typeof AmountSchema.Type
 const lovelace: Amount = 5000000n
 ```
 
+### Boolean
+
+Plutus-style booleans encoded as constructors (Constr 0 = False, Constr 1 = True):
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const ConfigSchema = TSchema.Struct({
+  active: TSchema.Boolean,
+  paused: TSchema.Boolean
+})
+
+type Config = typeof ConfigSchema.Type
+// { active: boolean; paused: boolean }
+
+const Codec = Data.withSchema(ConfigSchema)
+
+const config: Config = {
+  active: true,   // Encoded as Constr 1 []
+  paused: false   // Encoded as Constr 0 []
+}
+
+const cbor = Codec.toCBORHex(config)
+```
+
+### Literal
+
+For enum-style constructors with no fields:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Simple enum with no data
+const StatusSchema = TSchema.Literal("Active", "Inactive", "Pending")
+
+type Status = typeof StatusSchema.Type
+// "Active" | "Inactive" | "Pending"
+
+const Codec = Data.withSchema(StatusSchema)
+
+const status: Status = "Active"
+const cbor = Codec.toCBORHex(status)
+// Encoded as constructor index 0, 1, or 2
+```
+
+Use `LiteralOptions` for advanced control:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Control constructor index and union flattening
+const FlatStatusSchema = TSchema.Literal(
+  ["Active", { index: 0, flatInUnion: true }],
+  ["Inactive", { index: 1, flatInUnion: true }],
+  ["Pending", { index: 2, flatInUnion: true }]
+)
+
+const Codec = Data.withSchema(FlatStatusSchema)
+```
+
 ### Struct
 
 For records with named fields (encoded as Plutus Constructor):
@@ -120,9 +180,107 @@ const addr: Address = {
 const cbor = Codec.toCBORHex(addr)
 ```
 
+#### Struct Options
+
+Struct supports options for fine-grained CBOR encoding control:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// flatFields: fields at struct level (not wrapped in constructor)
+const FlatSchema = TSchema.Struct({
+  name: TSchema.ByteArray,
+  amount: TSchema.Integer
+}, { flatFields: true })
+
+// flatInUnion: when used in a union, don't wrap in outer constructor
+const UnionMemberSchema = TSchema.Struct({
+  value: TSchema.Integer
+}, { flatInUnion: true, index: 0 })
+
+// index: constructor index when this struct is a union member
+const IndexedSchema = TSchema.Struct({
+  data: TSchema.ByteArray
+}, { index: 5 })  // Uses Constr 5
+```
+
+### Union
+
+The low-level primitive for sum types. `Variant`, `TaggedStruct`, and other helpers are built on top of `Union`:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Union defines members as an array of schemas
+// The position determines the constructor index
+const CredentialSchema = TSchema.Union(
+  TSchema.Struct({ hash: TSchema.ByteArray }),           // Index 0: VerificationKey
+  TSchema.Struct({ hash: TSchema.ByteArray, script: TSchema.Boolean })  // Index 1: Script
+)
+
+type Credential = typeof CredentialSchema.Type
+// { hash: Uint8Array } | { hash: Uint8Array; script: boolean }
+
+const Codec = Data.withSchema(CredentialSchema)
+
+// Constructor index 0
+const vkeyCred: Credential = { hash: Bytes.fromHex("abc123...") }
+
+// Constructor index 1  
+const scriptCred: Credential = { hash: Bytes.fromHex("def456..."), script: true }
+```
+
+Use `Union` directly when:
+- You need position-based constructor matching
+- You're working with raw Plutus constructor indices
+- Building custom schema combinators
+
+### TaggedStruct
+
+Discriminated unions with an explicit tag field (`_tag`, `type`, `kind`, `variant`). The tag is stripped from CBOR encoding and reconstructed on decoding:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const ActionSchema = TSchema.TaggedStruct("_tag", {
+  Transfer: {
+    to: TSchema.ByteArray,
+    amount: TSchema.Integer
+  },
+  Mint: {
+    asset: TSchema.ByteArray,
+    quantity: TSchema.Integer
+  },
+  Burn: {
+    asset: TSchema.ByteArray,
+    quantity: TSchema.Integer
+  }
+})
+
+type Action = typeof ActionSchema.Type
+// | { _tag: "Transfer"; to: Uint8Array; amount: bigint }
+// | { _tag: "Mint"; asset: Uint8Array; quantity: bigint }
+// | { _tag: "Burn"; asset: Uint8Array; quantity: bigint }
+
+const Codec = Data.withSchema(ActionSchema)
+
+// Create actions with tag field
+const transfer: Action = {
+  _tag: "Transfer",
+  to: Bytes.fromHex("abc123..."),
+  amount: 1000000n
+}
+
+const cbor = Codec.toCBORHex(transfer)
+// CBOR encoding: Constr 0 [to, amount] - tag stripped!
+// NOT: Constr 0 ["Transfer", Constr 0 [to, amount]]
+```
+
+Auto-detection of tag fields: `TaggedStruct` automatically detects common tag field names (`_tag`, `type`, `kind`, `variant`) inside union members.
+
 ### Variant
 
-For sum types (multiple possible constructors):
+For sum types with wrapper-object shape:
 
 ```typescript twoslash
 import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
@@ -178,6 +336,35 @@ const amounts: IntList = [100n, 200n, 300n]
 const cbor = Codec.toCBORHex(amounts)
 ```
 
+### Tuple
+
+For fixed-length positional data (heterogeneous arrays):
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Fixed-length tuple with specific types at each position
+const PointSchema = TSchema.Tuple(
+  TSchema.Integer,    // x coordinate
+  TSchema.Integer,  // y coordinate
+  TSchema.ByteArray // label
+)
+
+type Point = typeof PointSchema.Type
+// readonly [bigint, bigint, Uint8Array]
+
+const Codec = Data.withSchema(PointSchema)
+
+const point: Point = [10n, 20n, Bytes.fromHex("4f726967696e")] // "Origin"
+const cbor = Codec.toCBORHex(point)
+// Encoded as Array [Integer, Integer, ByteArray]
+```
+
+Use `Tuple` for:
+- Fixed-length arrays with different types
+- On-chain data that uses positional encoding
+- Compact encoding when field names aren't needed
+
 ### Map
 
 For key-value mappings:
@@ -231,6 +418,178 @@ const person1: Person = {
 const person2: Person = {
   name: Bytes.fromHex("426f62"), // "Bob"
   nickname: Bytes.fromHex("426f62627920") // "Bobby"
+}
+```
+
+### NullOr
+
+For optional fields using `null` instead of `undefined`:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const TokenSchema = TSchema.Struct({
+  name: TSchema.ByteArray,
+  description: TSchema.NullOr(TSchema.ByteArray)
+})
+
+type Token = typeof TokenSchema.Type
+// {
+//   name: Uint8Array
+//   description: Uint8Array | null
+// }
+
+const Codec = Data.withSchema(TokenSchema)
+
+const token1: Token = {
+  name: Bytes.fromHex("4d79546f6b656e"), // "MyToken"
+  description: null
+}
+
+const token2: Token = {
+  name: Bytes.fromHex("4d79546f6b656e"),
+  description: Bytes.fromHex("4120746f6b656e") // "A token"
+}
+```
+
+#### UndefinedOr vs NullOr
+
+| Feature | `UndefinedOr` | `NullOr` |
+|---------|---------------|----------|
+| Missing value | `undefined` | `null` |
+| Present value | `T` | `T` |
+| Encoded as | Constr 1 [value] or Constr 0 [] | Constr 1 [value] or Constr 0 [] |
+| Use when | TypeScript convention prefers `undefined` | API compatibility requires `null` |
+
+## Union Types Comparison
+
+Understanding when to use each union type:
+
+### Variant
+- **Shape**: Wrapper object `{ ConstructorName: { fields } }`
+- **CBOR**: Single-level constructor encoding
+- **Best for**: Aiken/Plutus validators using single-constructor types
+- **Example**: `{ VerificationKey: { hash } }` → `Constr 0 [hash]`
+
+### TaggedStruct
+- **Shape**: Flat object with `_tag` field `{ _tag: "Name", fields }`
+- **CBOR**: Tag stripped, fields only
+- **Best for**: TypeScript-friendly APIs, discriminated unions
+- **Example**: `{ _tag: "Transfer", to, amount }` → `Constr 0 [to, amount]`
+
+### Union
+- **Shape**: Raw union of types (position-based)
+- **CBOR**: Constructor index determined by position
+- **Best for**: Low-level control, custom schema combinators
+- **Example**: Position 0 → `Constr 0`, Position 1 → `Constr 1`
+
+### Comparison Table
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Variant - wrapper shape
+const VariantSchema = TSchema.Variant({
+  Transfer: { to: TSchema.ByteArray, amount: TSchema.Integer }
+})
+// TypeScript: { Transfer: { to: Uint8Array, amount: bigint } }
+// CBOR: Constr 0 [to, amount]
+
+// TaggedStruct - discriminated union
+const TaggedSchema = TSchema.TaggedStruct("_tag", {
+  Transfer: { to: TSchema.ByteArray, amount: TSchema.Integer }
+})
+// TypeScript: { _tag: "Transfer", to: Uint8Array, amount: bigint }
+// CBOR: Constr 0 [to, amount]
+
+// Union - position-based
+const UnionSchema = TSchema.Union(
+  TSchema.Struct({ to: TSchema.ByteArray, amount: TSchema.Integer })
+)
+// TypeScript: { to: Uint8Array, amount: bigint }
+// CBOR: Constr 0 [to, amount]
+```
+
+## Schema Utilities
+
+### compose
+
+Compose multiple schemas together:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const BaseSchema = TSchema.Struct({ id: TSchema.ByteArray })
+const ExtendedSchema = TSchema.compose(
+  BaseSchema,
+  TSchema.Struct({ amount: TSchema.Integer })
+)
+
+type Extended = typeof ExtendedSchema.Type
+// { id: Uint8Array; amount: bigint }
+```
+
+### filter
+
+Filter schemas based on predicates:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const PositiveSchema = TSchema.Struct({
+  amount: TSchema.Integer
+}).pipe(
+  TSchema.filter((data) => data.amount > 0n, {
+    message: () => "Amount must be positive"
+  })
+)
+
+const Codec = Data.withSchema(PositiveSchema)
+```
+
+### equivalence
+
+Create bidirectional transformations between schemas:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Convert between different representations
+const HexSchema = TSchema.Struct({
+  hash: TSchema.String  // hex string
+})
+
+const ByteSchema = TSchema.Struct({
+  hash: TSchema.ByteArray  // Uint8Array
+})
+
+// Define equivalence
+const equivalence = TSchema.equivalence(HexSchema, {
+  from: (hex) => ({ hash: Bytes.fromHex(hex.hash) }),
+  to: (bytes) => ({ hash: Bytes.toHex(bytes.hash) })
+})
+```
+
+### is
+
+Type guard for schema validation:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const PersonSchema = TSchema.Struct({
+  name: TSchema.ByteArray,
+  age: TSchema.Integer
+})
+
+const Codec = Data.withSchema(PersonSchema)
+
+// Runtime type checking
+const data = { name: Bytes.fromHex("416c696365"), age: 30n }
+
+if (TSchema.is(PersonSchema)(data)) {
+  // TypeScript knows data is Person here
+  console.log(data.name)
 }
 ```
 
@@ -313,14 +672,18 @@ const datum: EscrowDatum = {
 const datumCbor = EscrowDatumCodec.toCBORHex(datum)
 ```
 
-### Multi-Action Redeemer
+### Multi-Action Redeemer with TaggedStruct
 
 ```typescript twoslash
 import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
 
-const RedeemerSchema = TSchema.Variant({
-  Claim: {},
-  Cancel: {},
+const RedeemerSchema = TSchema.TaggedStruct("action", {
+  Claim: {
+    proof: TSchema.ByteArray
+  },
+  Cancel: {
+    reason: TSchema.ByteArray
+  },
   Update: {
     new_beneficiary: TSchema.ByteArray,
     new_deadline: TSchema.Integer
@@ -331,17 +694,22 @@ export type Redeemer = typeof RedeemerSchema.Type
 
 export const RedeemerCodec = Data.withSchema(RedeemerSchema)
 
-// Different actions
-const claim: Redeemer = { Claim: {} }
-const cancel: Redeemer = { Cancel: {} }
-const update: Redeemer = {
-  Update: {
-    new_beneficiary: Bytes.fromHex("def456abc123def456abc123def456abc123def456abc123def456ab"),
-    new_deadline: 1735776000000n
-  }
+// Different actions - all with explicit tag
+const claim: Redeemer = {
+  action: "Claim",
+  proof: Bytes.fromHex("abc123...")
 }
 
-const claimCbor = RedeemerCodec.toCBORHex(claim)
+const cancel: Redeemer = {
+  action: "Cancel",
+  reason: Bytes.fromHex("74696d656f7574") // "timeout"
+}
+
+const update: Redeemer = {
+  action: "Update",
+  new_beneficiary: Bytes.fromHex("def456abc123def456abc123def456abc123def456abc123def456ab"),
+  new_deadline: 1735776000000n
+}
 ```
 
 ### CIP-68 Metadata Datum
@@ -426,6 +794,11 @@ function process(data: MyType) {
 **Use type extraction**: Let TypeScript infer types from schemas—don't duplicate type definitions.
 
 **Test round-trips**: Always verify encode → decode returns the original value.
+
+**Choose the right union type**:
+- Use `Variant` for single-constructor types matching Aiken validators
+- Use `TaggedStruct` for TypeScript-friendly discriminated unions
+- Use `Union` for low-level position-based encoding
 
 **Export types and codecs**: Make both the type and codec available:
 
