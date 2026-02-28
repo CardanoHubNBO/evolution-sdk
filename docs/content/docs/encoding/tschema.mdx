@@ -11,7 +11,9 @@ TSchema wraps Effect Schema with Plutus-specific encoding rules, giving you comp
 
 Define your schema once, get TypeScript types and CBOR encoding automatically.
 
-## Why TSchema?
+## Overview
+
+### Why TSchema?
 
 **Without TSchema** (manual PlutusData):
 - Easy to mismatch types between TypeScript and on-chain
@@ -58,183 +60,9 @@ const cborHex = OutputReferenceCodec.toCBORHex(outRef)
 const decoded = OutputReferenceCodec.fromCBORHex(cborHex)
 ```
 
-## The Core Schemas
+## Core Concepts
 
-### ByteArray
-
-For hashes, policy IDs, addresses, and binary data:
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const HashSchema = TSchema.ByteArray
-
-type Hash = typeof HashSchema.Type
-// Uint8Array
-
-const txHash: Hash = Bytes.fromHex(
-  "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"
-)
-```
-
-### Integer
-
-For amounts, quantities, timestamps, indices:
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const AmountSchema = TSchema.Integer
-
-type Amount = typeof AmountSchema.Type
-// bigint
-
-const lovelace: Amount = 5000000n
-```
-
-### Struct
-
-For records with named fields (encoded as Plutus Constructor):
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const AddressSchema = TSchema.Struct({
-  payment_credential: TSchema.ByteArray,
-  stake_credential: TSchema.ByteArray
-})
-
-type Address = typeof AddressSchema.Type
-// {
-//   payment_credential: Uint8Array
-//   stake_credential: Uint8Array
-// }
-
-const Codec = Data.withSchema(AddressSchema)
-
-const addr: Address = {
-  payment_credential: Bytes.fromHex("abc123def456abc123def456abc123def456abc123def456abc123de"),
-  stake_credential: Bytes.fromHex("def456abc123def456abc123def456abc123def456abc123def456ab")
-}
-
-const cbor = Codec.toCBORHex(addr)
-```
-
-### Variant
-
-For sum types (multiple possible constructors):
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const CredentialSchema = TSchema.Variant({
-  VerificationKey: {
-    hash: TSchema.ByteArray
-  },
-  Script: {
-    hash: TSchema.ByteArray
-  }
-})
-
-type Credential = typeof CredentialSchema.Type
-// | { VerificationKey: { hash: Uint8Array } }
-// | { Script: { hash: Uint8Array } }
-
-const Codec = Data.withSchema(CredentialSchema)
-
-// Verification key credential
-const vkeyCred: Credential = {
-  VerificationKey: {
-    hash: Bytes.fromHex("abc123def456abc123def456abc123def456abc123def456abc123de")
-  }
-}
-
-// Script credential
-const scriptCred: Credential = {
-  Script: {
-    hash: Bytes.fromHex("def456abc123def456abc123def456abc123def456abc123def456ab")
-  }
-}
-
-const cbor1 = Codec.toCBORHex(vkeyCred)
-const cbor2 = Codec.toCBORHex(scriptCred)
-```
-
-### Array
-
-For lists of values:
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const IntListSchema = TSchema.Array(TSchema.Integer)
-
-type IntList = typeof IntListSchema.Type
-// ReadonlyArray<bigint>
-
-const Codec = Data.withSchema(IntListSchema)
-
-const amounts: IntList = [100n, 200n, 300n]
-const cbor = Codec.toCBORHex(amounts)
-```
-
-### Map
-
-For key-value mappings:
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const AssetsSchema = TSchema.Map(
-  TSchema.ByteArray, // AssetName
-  TSchema.Integer    // Quantity
-)
-
-type Assets = typeof AssetsSchema.Type
-// Map<Uint8Array, bigint>
-
-const Codec = Data.withSchema(AssetsSchema)
-
-const assets: Assets = new Map([
-  [Bytes.fromHex("546f6b656e"), 100n], // "Token" in hex
-  [Bytes.fromHex("4e4654"), 1n]        // "NFT" in hex
-])
-
-const cbor = Codec.toCBORHex(assets)
-```
-
-### UndefinedOr
-
-For optional fields (Maybe pattern):
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const PersonSchema = TSchema.Struct({
-  name: TSchema.ByteArray,
-  nickname: TSchema.UndefinedOr(TSchema.ByteArray)
-})
-
-type Person = typeof PersonSchema.Type
-// {
-//   name: Uint8Array
-//   nickname: Uint8Array | undefined
-// }
-
-const Codec = Data.withSchema(PersonSchema)
-
-const person1: Person = {
-  name: Bytes.fromHex("416c696365"), // "Alice"
-  nickname: undefined
-}
-
-const person2: Person = {
-  name: Bytes.fromHex("426f62"), // "Bob"
-  nickname: Bytes.fromHex("426f62627920") // "Bobby"
-}
-```
-
-## Creating Codecs
+### Creating Codecs
 
 Use `Data.withSchema()` to create a codec from any schema:
 
@@ -257,131 +85,7 @@ const Codec = Data.withSchema(Schema)
 // - fromCBORBytes(bytes) → value
 ```
 
-## Real-World Examples
-
-### Payment Credential
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const PaymentCredentialSchema = TSchema.Variant({
-  VerificationKey: {
-    hash: TSchema.ByteArray
-  },
-  Script: {
-    hash: TSchema.ByteArray
-  }
-})
-
-export type PaymentCredential = typeof PaymentCredentialSchema.Type
-
-export const PaymentCredentialCodec = Data.withSchema(PaymentCredentialSchema)
-
-// Use in your app
-const cred: PaymentCredential = {
-  VerificationKey: {
-    hash: Bytes.fromHex("abc123def456abc123def456abc123def456abc123def456abc123de")
-  }
-}
-
-const cbor = PaymentCredentialCodec.toCBORHex(cred)
-```
-
-### Escrow Datum
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const EscrowDatumSchema = TSchema.Struct({
-  beneficiary: TSchema.ByteArray,
-  deadline: TSchema.Integer,
-  amount: TSchema.Integer
-})
-
-export type EscrowDatum = typeof EscrowDatumSchema.Type
-
-export const EscrowDatumCodec = Data.withSchema(EscrowDatumSchema)
-
-// Create datum
-const datum: EscrowDatum = {
-  beneficiary: Bytes.fromHex("abc123def456abc123def456abc123def456abc123def456abc123de"),
-  deadline: 1735689600000n,
-  amount: 10000000n
-}
-
-// Encode for transaction
-const datumCbor = EscrowDatumCodec.toCBORHex(datum)
-```
-
-### Multi-Action Redeemer
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-const RedeemerSchema = TSchema.Variant({
-  Claim: {},
-  Cancel: {},
-  Update: {
-    new_beneficiary: TSchema.ByteArray,
-    new_deadline: TSchema.Integer
-  }
-})
-
-export type Redeemer = typeof RedeemerSchema.Type
-
-export const RedeemerCodec = Data.withSchema(RedeemerSchema)
-
-// Different actions
-const claim: Redeemer = { Claim: {} }
-const cancel: Redeemer = { Cancel: {} }
-const update: Redeemer = {
-  Update: {
-    new_beneficiary: Bytes.fromHex("def456abc123def456abc123def456abc123def456abc123def456ab"),
-    new_deadline: 1735776000000n
-  }
-}
-
-const claimCbor = RedeemerCodec.toCBORHex(claim)
-```
-
-### CIP-68 Metadata Datum
-
-For CIP-68 metadata with arbitrary PlutusData fields, you can build the schema manually or use the pre-built types from the plutus directory. See the [Plutus Types](/docs/encoding/plutus) documentation for ready-to-use CIP-68 schemas.
-
-## Nested Schemas
-
-Schemas compose naturally:
-
-```typescript twoslash
-import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
-
-// Base schemas
-const CredentialSchema = TSchema.Variant({
-  VerificationKey: { hash: TSchema.ByteArray },
-  Script: { hash: TSchema.ByteArray }
-})
-
-const StakeCredentialSchema = TSchema.Variant({
-  Inline: { credential: CredentialSchema },
-  Pointer: {
-    slot_number: TSchema.Integer,
-    transaction_index: TSchema.Integer,
-    certificate_index: TSchema.Integer
-  }
-})
-
-// Composed schema
-const AddressSchema = TSchema.Struct({
-  payment_credential: CredentialSchema,
-  stake_credential: TSchema.UndefinedOr(StakeCredentialSchema)
-})
-
-export type Address = typeof AddressSchema.Type
-
-export const AddressCodec = Data.withSchema(AddressSchema)
-```
-
-## Type Extraction
+### Type Extraction
 
 Get TypeScript types from any schema:
 
@@ -408,7 +112,7 @@ function process(data: MyType) {
 }
 ```
 
-## Schema vs Direct PlutusData
+### Schema vs Direct PlutusData
 
 | Approach | Type Safety | Validation | CBOR Encoding | Use When |
 |----------|-------------|------------|---------------|----------|
@@ -416,6 +120,275 @@ function process(data: MyType) {
 | **Direct Data** | ❌ Runtime only | ❌ Manual | ⚠️ Manual | Prototyping, debugging, tools |
 
 **Rule of thumb**: Use TSchema for all production smart contract integration.
+
+### Variant vs Union vs TaggedStruct
+
+When modeling sum types (types with multiple possible shapes), you have three choices:
+
+1. **Variant**: Wrapper-object shape (e.g., `{ VerificationKey: { hash } }`). Encodes directly as a single-level CBOR constructor depending on the variant's position. This is heavily used to match Aiken's enums.
+2. **TaggedStruct**: Discriminator-field shape (e.g., `{ _tag: "Mint", amount }`). An explicit string Literal field determines the variant. When encoded to CBOR, the tag field is automatically stripped, matching standard positional constructors on-chain while keeping TypeScript usage ergonomic.
+3. **Union**: Raw position-based unions. `Variant` and `TaggedStruct` are ergonomic helpers built on top of `Union`. You reach for `Union` directly when you want precise lower-level control of exactly which schemas map to which indices without wrapper objects or explicit tags.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Variant matches Aiken enum wrapping natively
+const V = TSchema.Variant({
+  Mint: { amount: TSchema.Integer },
+  Burn: { amount: TSchema.Integer }
+})
+const vVal: typeof V.Type = { Mint: { amount: 100n } }
+
+// TaggedStruct gives you a literal field discriminated union, but strips the tag on-chain
+const T = TSchema.TaggedStruct("_tag", {
+  Mint: { amount: TSchema.Integer },
+  Burn: { amount: TSchema.Integer }
+})
+const tVal: typeof T.Type = { _tag: "Mint", amount: 100n }
+
+// Union requires explicit mapping for each branch at the exact desired position.
+const U = TSchema.Union(
+  TSchema.Struct({ amount: TSchema.Integer }), // Index 0
+  TSchema.Struct({ target: TSchema.ByteArray }) // Index 1
+)
+```
+
+### Struct Options
+
+The `TSchema.Struct` exposes several advanced options (`flatFields`, `flatInUnion`, `index`) that are critical for correctly matching Aiken on-chain encodings when nested under unions or inside other structs.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const AdvancedStruct = TSchema.Struct({
+  amount: TSchema.Integer
+}, {
+  // Overrides the constructor index used for encoding (default 0)
+  index: 1, 
+  
+  // When inside a Union, true un-wraps this struct directly to its index, 
+  // false nests it inside an additional wrapper.
+  flatInUnion: true,
+  
+  // When this struct is a field inside a parent Struct, true merges its fields
+  // directly into the parent fields array instead of nesting as a constructor
+  flatFields: false
+})
+```
+
+## Reference
+
+### ByteArray
+
+For hashes, policy IDs, addresses, and binary data:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const HashSchema = TSchema.ByteArray
+type Hash = typeof HashSchema.Type // Uint8Array
+
+const txHash: Hash = Bytes.fromHex(
+  "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"
+)
+```
+
+### Integer
+
+For amounts, quantities, timestamps, indices:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const AmountSchema = TSchema.Integer
+type Amount = typeof AmountSchema.Type // bigint
+
+const lovelace: Amount = 5000000n
+```
+
+### Boolean
+
+For Plutus-style booleans. False is encoded as Constr 0, True as Constr 1.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const FlagSchema = TSchema.Boolean
+type Flag = typeof FlagSchema.Type // boolean
+
+const flagVal: Flag = true
+```
+
+### Tuple
+
+For fixed-length positional data.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const PointSchema = TSchema.Tuple([TSchema.Integer, TSchema.Integer])
+type Point = typeof PointSchema.Type // readonly [bigint, bigint]
+
+const coordinate: Point = [10n, 20n]
+```
+
+### Struct
+
+For records with named fields (encoded as Plutus Constructor):
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const AddressSchema = TSchema.Struct({
+  payment_credential: TSchema.ByteArray,
+  stake_credential: TSchema.ByteArray
+})
+
+type Address = typeof AddressSchema.Type
+// {
+//   payment_credential: Uint8Array
+//   stake_credential: Uint8Array
+// }
+```
+
+### Literal
+
+For enum-style constant constructors with no fields. You can provide an optional `LiteralOptions` interface to configure `index` and `flatInUnion`.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const ActionType = TSchema.Literal("Cancel", { index: 2, flatInUnion: true })
+```
+
+### Union
+
+Raw position-based unions. The constructor index matching your CBOR encoding corresponds directly to the position in the union array, unless overridden by options like `index` or `flatInUnion`.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const ResultSchema = TSchema.Union(
+  TSchema.Integer, // Constr 0
+  TSchema.ByteArray // Constr 1
+)
+
+type Result = typeof ResultSchema.Type // bigint | Uint8Array
+```
+
+### TaggedStruct
+
+Creates discriminated unions with an explicit tag field automatically stripped at runtime for your CBOR encodings. Perfect for when you want clean discriminated unions in TypeScript but want them stripped from on-chain constructor representations. By default, fields named `_tag`, `type`, `kind`, or `variant` are used.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const EventSchema = TSchema.TaggedStruct("_tag", {
+  Deposit: { user: TSchema.ByteArray },
+  Withdraw: { user: TSchema.ByteArray, amount: TSchema.Integer }
+})
+
+type Event = typeof EventSchema.Type
+// | { _tag: "Deposit", user: Uint8Array }
+// | { _tag: "Withdraw", user: Uint8Array, amount: bigint }
+
+const sample: Event = { _tag: "Deposit", user: Bytes.fromHex("deadbeef") }
+```
+
+### Variant
+
+For sum types mapped as wrapper objects representing multiple possible constructors:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const CredentialSchema = TSchema.Variant({
+  VerificationKey: {
+    hash: TSchema.ByteArray
+  },
+  Script: {
+    hash: TSchema.ByteArray
+  }
+})
+
+type Credential = typeof CredentialSchema.Type
+// | { VerificationKey: { hash: Uint8Array } }
+// | { Script: { hash: Uint8Array } }
+```
+
+### Array
+
+For lists of values:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const IntListSchema = TSchema.Array(TSchema.Integer)
+type IntList = typeof IntListSchema.Type // ReadonlyArray<bigint>
+
+const amounts: IntList = [100n, 200n, 300n]
+```
+
+### Map
+
+For key-value mappings:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const AssetsSchema = TSchema.Map(
+  TSchema.ByteArray, // AssetName
+  TSchema.Integer    // Quantity
+)
+type Assets = typeof AssetsSchema.Type // Map<Uint8Array, bigint>
+
+const assets: Assets = new Map([
+  [Bytes.fromHex("546f6b656e"), 100n], // "Token" in hex
+  [Bytes.fromHex("4e4654"), 1n]        // "NFT" in hex
+])
+```
+
+### NullOr vs UndefinedOr
+
+Both schemas represent optional values (Maybe-pattern) encoded as `Just(value)` (Constr 0) and `Nothing` (Constr 1).
+- `TSchema.UndefinedOr` uses `undefined` at runtime for `Nothing`. Recommended for seamless use in TypeScript structural fields.
+- `TSchema.NullOr` uses `null` at runtime. Useful when interacting with JSON payloads or standard APIs that mandate `null`.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const MaybeNumberSchema = TSchema.UndefinedOr(TSchema.Integer)
+const NullableNumberSchema = TSchema.NullOr(TSchema.Integer)
+
+const val1: typeof MaybeNumberSchema.Type = undefined
+const val2: typeof NullableNumberSchema.Type = null
+```
+
+### Schema Utilities
+
+The `TSchema` module exports standard utilities for complex composition, filtering, and type checking.
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+// Filter values at runtime with custom error messages
+const PositiveInt = TSchema.filter(
+  TSchema.Integer, 
+  (n) => n > 0n ? undefined : "Must be strictly positive"
+)
+
+// Compose schemas with pipelines (e.g. validating string hex -> bytes mapping)
+const HexHashSchema = TSchema.compose(
+  Data.FromCBORHex({ strict: true }), 
+  TSchema.ByteArray
+)
+
+// Generate highly optimized equality functions for deep comparisons
+const isEqual = TSchema.equivalence(TSchema.ByteArray)
+
+// Type guard checking
+const isInteger = TSchema.is(TSchema.Integer)
+```
 
 ## Best Practices
 
@@ -438,6 +411,66 @@ const MyDatumSchema = TSchema.Struct({
 
 export type MyDatum = typeof MyDatumSchema.Type
 export const MyDatumCodec = Data.withSchema(MyDatumSchema)
+```
+
+### Nested Schemas
+
+Schemas compose naturally:
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const CredentialSchema = TSchema.Variant({
+  VerificationKey: { hash: TSchema.ByteArray },
+  Script: { hash: TSchema.ByteArray }
+})
+
+const StakeCredentialSchema = TSchema.Variant({
+  Inline: { credential: CredentialSchema },
+  Pointer: {
+    slot_number: TSchema.Integer,
+    transaction_index: TSchema.Integer,
+    certificate_index: TSchema.Integer
+  }
+})
+
+const AddressSchema = TSchema.Struct({
+  payment_credential: CredentialSchema,
+  stake_credential: TSchema.UndefinedOr(StakeCredentialSchema)
+})
+```
+
+### Real-World Examples
+
+#### Escrow Datum
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const EscrowDatumSchema = TSchema.Struct({
+  beneficiary: TSchema.ByteArray,
+  deadline: TSchema.Integer,
+  amount: TSchema.Integer
+})
+
+export type EscrowDatum = typeof EscrowDatumSchema.Type
+```
+
+#### Multi-Action Redeemer
+
+```typescript twoslash
+import { Bytes, Data, TSchema } from "@evolution-sdk/evolution"
+
+const RedeemerSchema = TSchema.Variant({
+  Claim: {},
+  Cancel: {},
+  Update: {
+    new_beneficiary: TSchema.ByteArray,
+    new_deadline: TSchema.Integer
+  }
+})
+
+export type Redeemer = typeof RedeemerSchema.Type
 ```
 
 ## Next Steps
