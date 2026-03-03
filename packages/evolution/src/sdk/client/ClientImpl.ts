@@ -1,14 +1,20 @@
-import { Effect, Equal, ParseResult } from "effect"
+import { Effect, Equal, ParseResult, Schema } from "effect"
 
-import * as KeyHash from "../../core/KeyHash.js"
-import * as PrivateKey from "../../core/PrivateKey.js"
-import * as Transaction from "../../core/Transaction.js"
-import * as TransactionHash from "../../core/TransactionHash.js"
-import * as TransactionWitnessSet from "../../core/TransactionWitnessSet.js"
-import * as VKey from "../../core/VKey.js"
+import * as CoreAddress from "../../Address.js"
+import * as Bytes from "../../Bytes.js"
+import * as KeyHash from "../../KeyHash.js"
+import type * as NativeScripts from "../../NativeScripts.js"
+import * as PrivateKey from "../../PrivateKey.js"
+import * as CoreRewardAccount from "../../RewardAccount.js"
+import * as CoreRewardAddress from "../../RewardAddress.js"
+import type * as Time from "../../Time/index.js"
+import * as Transaction from "../../Transaction.js"
+import * as TransactionHash from "../../TransactionHash.js"
+import * as TransactionWitnessSet from "../../TransactionWitnessSet.js"
 import { runEffectPromise } from "../../utils/effect-runtime.js"
 import { hashTransaction } from "../../utils/Hash.js"
-import type * as Address from "../Address.js"
+import * as CoreUTxO from "../../UTxO.js"
+import * as VKey from "../../VKey.js"
 import {
   makeTxBuilder,
   type ReadOnlyTransactionBuilder,
@@ -19,8 +25,6 @@ import * as Koios from "../provider/Koios.js"
 import * as Kupmios from "../provider/Kupmios.js"
 import * as Maestro from "../provider/Maestro.js"
 import * as Provider from "../provider/Provider.js"
-import * as RewardAddress from "../RewardAddress.js"
-import type * as UTxO from "../UTxO.js"
 import * as Derivation from "../wallet/Derivation.js"
 import * as WalletNew from "../wallet/WalletNew.js"
 import {
@@ -114,14 +118,16 @@ const createReadOnlyWallet = (
   address: string,
   rewardAddress?: string
 ): WalletNew.ReadOnlyWallet => {
+  const coreAddress = CoreAddress.fromBech32(address)
+  const coreRewardAddress = rewardAddress ? Schema.decodeSync(CoreRewardAddress.RewardAddress)(rewardAddress) : null
   const walletEffect: WalletNew.ReadOnlyWalletEffect = {
-    address: () => Effect.succeed(address),
-    rewardAddress: () => Effect.succeed(rewardAddress ?? null)
+    address: () => Effect.succeed(coreAddress),
+    rewardAddress: () => Effect.succeed(coreRewardAddress)
   }
 
   return {
-    address: () => Promise.resolve(address),
-    rewardAddress: () => Promise.resolve(rewardAddress ?? null),
+    address: () => Promise.resolve(coreAddress),
+    rewardAddress: () => Promise.resolve(coreRewardAddress),
     Effect: walletEffect,
     type: "read-only"
   }
@@ -162,37 +168,43 @@ const createReadOnlyWalletClient = (network: NetworkId, config: ReadOnlyWalletCo
 const createReadOnlyClient = (
   network: NetworkId,
   providerConfig: ProviderConfig,
-  walletConfig: ReadOnlyWalletConfig
+  walletConfig: ReadOnlyWalletConfig,
+  slotConfig?: Time.SlotConfig
 ): ReadOnlyClient => {
   const provider = createProvider(providerConfig)
   const walletNetwork = toWalletNetwork(network)
   const wallet = createReadOnlyWallet(walletNetwork, walletConfig.address, walletConfig.rewardAddress)
+  // Parse the bech32 address to Core Address for provider calls
+  const coreAddress = CoreAddress.fromBech32(walletConfig.address)
 
   const result = {
     ...provider,
     address: wallet.address,
     rewardAddress: wallet.rewardAddress,
-    getWalletUtxos: () => provider.getUtxos(walletConfig.address),
+    getWalletUtxos: () => provider.getUtxos(coreAddress),
     getWalletDelegation: async () => {
       const rewardAddr = walletConfig.rewardAddress
       if (!rewardAddr) throw new Error("No reward address configured")
-      return provider.getDelegation(rewardAddr)
+      const coreRewardAddr = Schema.decodeSync(CoreRewardAddress.RewardAddress)(rewardAddr)
+      return provider.getDelegation(coreRewardAddr)
     },
     newTx: (): ReadOnlyTransactionBuilder => {
       return makeTxBuilder({
         wallet,
-        provider
+        provider,
+        slotConfig
       })
     },
     Effect: {
       ...provider.Effect,
       ...wallet.Effect,
-      getWalletUtxos: () => provider.Effect.getUtxos(walletConfig.address),
+      getWalletUtxos: () => provider.Effect.getUtxos(coreAddress),
       getWalletDelegation: () => {
         const rewardAddr = walletConfig.rewardAddress
         if (!rewardAddr)
           return Effect.fail(new Provider.ProviderError({ message: "No reward address configured", cause: null }))
-        return provider.Effect.getDelegation(rewardAddr)
+        const coreRewardAddr = Schema.decodeSync(CoreRewardAddress.RewardAddress)(rewardAddr)
+        return provider.Effect.getDelegation(coreRewardAddr)
       }
     }
   }
@@ -201,17 +213,52 @@ const createReadOnlyClient = (
 }
 
 /**
- * Determine key hashes that must sign a transaction based on inputs, withdrawals, and certificates.
+ * Extract all key hashes from a native script (recursively).
+ * This traverses ALL, ANY, and N-of-K scripts to find all ScriptPubKey key hashes.
+ *
+ * @since 2.0.0
+ * @category utilities
+ */
+const extractKeyHashesFromNativeScript = (script: NativeScripts.NativeScriptVariants): Set<string> => {
+  const keyHashes = new Set<string>()
+
+  const traverse = (s: NativeScripts.NativeScriptVariants): void => {
+    switch (s._tag) {
+      case "ScriptPubKey":
+        keyHashes.add(Bytes.toHex(s.keyHash))
+        break
+      case "ScriptAll":
+      case "ScriptAny":
+        for (const nested of s.scripts) traverse(nested)
+        break
+      case "ScriptNOfK":
+        for (const nested of s.scripts) traverse(nested)
+        break
+      case "InvalidBefore":
+      case "InvalidHereafter":
+        // Time-based scripts don't contain key hashes
+        break
+    }
+  }
+
+  traverse(script)
+  return keyHashes
+}
+
+/**
+ * Determine key hashes that must sign a transaction based on inputs, withdrawals, certificates,
+ * and native scripts attached to the transaction or in reference inputs.
  *
  * @since 2.0.0
  * @category predicates
  */
 const computeRequiredKeyHashesSync = (params: {
   paymentKhHex?: string
-  rewardAddress?: RewardAddress.RewardAddress | null
+  rewardAddress?: CoreRewardAddress.RewardAddress | null
   stakeKhHex?: string
   tx: Transaction.Transaction
-  utxos: ReadonlyArray<UTxO.UTxO>
+  utxos: ReadonlyArray<CoreUTxO.UTxO>
+  referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO>
 }): Set<string> => {
   const required = new Set<string>()
 
@@ -219,7 +266,25 @@ const computeRequiredKeyHashesSync = (params: {
     for (const kh of params.tx.body.requiredSigners) required.add(KeyHash.toHex(kh))
   }
 
-  const ownedRefs = new Set<string>(params.utxos.map((u) => `${u.txHash}#${u.outputIndex}`))
+  // Extract key hashes from native scripts in the witness set
+  if (params.tx.witnessSet.nativeScripts) {
+    for (const nativeScript of params.tx.witnessSet.nativeScripts) {
+      const scriptKeyHashes = extractKeyHashesFromNativeScript(nativeScript.script)
+      for (const kh of scriptKeyHashes) required.add(kh)
+    }
+  }
+
+  // Extract key hashes from native scripts in reference inputs
+  if (params.referenceUtxos) {
+    for (const utxo of params.referenceUtxos) {
+      if (utxo.scriptRef && utxo.scriptRef._tag === "NativeScript") {
+        const scriptKeyHashes = extractKeyHashesFromNativeScript(utxo.scriptRef.script)
+        for (const kh of scriptKeyHashes) required.add(kh)
+      }
+    }
+  }
+
+  const ownedRefs = new Set<string>(params.utxos.map((u) => CoreUTxO.toOutRefString(u)))
 
   const checkInputs = (inputs?: ReadonlyArray<Transaction.Transaction["body"]["inputs"][number]>) => {
     if (!inputs || !params.paymentKhHex) return
@@ -233,7 +298,7 @@ const computeRequiredKeyHashesSync = (params: {
   if (params.tx.body.collateralInputs) checkInputs(params.tx.body.collateralInputs)
 
   if (params.tx.body.withdrawals && params.rewardAddress && params.stakeKhHex) {
-    const ourReward = RewardAddress.toRewardAccount(params.rewardAddress)
+    const ourReward = Schema.decodeSync(CoreRewardAccount.FromBech32)(params.rewardAddress)
     for (const [rewardAcc] of params.tx.body.withdrawals.withdrawals.entries()) {
       if (Equal.equals(ourReward, rewardAcc)) {
         required.add(params.stakeKhHex)
@@ -251,7 +316,9 @@ const computeRequiredKeyHashesSync = (params: {
             ? cert.stakeCredential
             : cert._tag === "StakeVoteDelegCert" ||
                 cert._tag === "StakeRegDelegCert" ||
-                cert._tag === "StakeVoteRegDelegCert"
+                cert._tag === "StakeVoteRegDelegCert" ||
+                cert._tag === "VoteDelegCert" ||
+                cert._tag === "VoteRegDelegCert"
               ? cert.stakeCredential
               : undefined
       if (cred && cred._tag === "KeyHash") {
@@ -282,7 +349,10 @@ const createSigningWallet = (network: WalletNew.Network, config: SeedWalletConfi
   const effectInterface: WalletNew.SigningWalletEffect = {
     address: () => Effect.map(derivationEffect, (d) => d.address),
     rewardAddress: () => Effect.map(derivationEffect, (d) => d.rewardAddress ?? null),
-    signTx: (txOrHex: Transaction.Transaction | string, context?: { utxos?: ReadonlyArray<UTxO.UTxO> }) =>
+    signTx: (
+      txOrHex: Transaction.Transaction | string,
+      context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
+    ) =>
       Effect.gen(function* () {
         const derivation = yield* derivationEffect
 
@@ -295,6 +365,7 @@ const createSigningWallet = (network: WalletNew.Network, config: SeedWalletConfi
               )
             : txOrHex
         const utxos = context?.utxos ?? []
+        const referenceUtxos = context?.referenceUtxos ?? []
 
         // Determine required key hashes for signing
         const required = computeRequiredKeyHashesSync({
@@ -302,7 +373,8 @@ const createSigningWallet = (network: WalletNew.Network, config: SeedWalletConfi
           rewardAddress: derivation.rewardAddress ?? null,
           stakeKhHex: derivation.stakeKhHex,
           tx,
-          utxos
+          utxos,
+          referenceUtxos
         })
 
         // Build witnesses for keys we have
@@ -324,7 +396,7 @@ const createSigningWallet = (network: WalletNew.Network, config: SeedWalletConfi
 
         return witnesses.length > 0 ? TransactionWitnessSet.fromVKeyWitnesses(witnesses) : TransactionWitnessSet.empty()
       }),
-    signMessage: (_address: Address.Address | RewardAddress.RewardAddress, payload: WalletNew.Payload) =>
+    signMessage: (_address: CoreAddress.Address | CoreRewardAddress.RewardAddress, payload: WalletNew.Payload) =>
       Effect.map(derivationEffect, (derivation) => {
         // For now, always use payment key for message signing
         const paymentSk = PrivateKey.fromBech32(derivation.paymentKey)
@@ -366,7 +438,10 @@ const createPrivateKeyWallet = (
   const effectInterface: WalletNew.SigningWalletEffect = {
     address: () => Effect.map(derivationEffect, (d) => d.address),
     rewardAddress: () => Effect.map(derivationEffect, (d) => d.rewardAddress ?? null),
-    signTx: (txOrHex: Transaction.Transaction | string, context?: { utxos?: ReadonlyArray<UTxO.UTxO> }) =>
+    signTx: (
+      txOrHex: Transaction.Transaction | string,
+      context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
+    ) =>
       Effect.gen(function* () {
         const derivation = yield* derivationEffect
 
@@ -379,13 +454,15 @@ const createPrivateKeyWallet = (
               )
             : txOrHex
         const utxos = context?.utxos ?? []
+        const referenceUtxos = context?.referenceUtxos ?? []
 
         const required = computeRequiredKeyHashesSync({
           paymentKhHex: derivation.paymentKhHex,
           rewardAddress: derivation.rewardAddress ?? null,
           stakeKhHex: derivation.stakeKhHex,
           tx,
-          utxos
+          utxos,
+          referenceUtxos
         })
 
         const txHash = hashTransaction(tx.body)
@@ -406,7 +483,7 @@ const createPrivateKeyWallet = (
 
         return witnesses.length > 0 ? TransactionWitnessSet.fromVKeyWitnesses(witnesses) : TransactionWitnessSet.empty()
       }),
-    signMessage: (_address: Address.Address | RewardAddress.RewardAddress, payload: WalletNew.Payload) =>
+    signMessage: (_address: CoreAddress.Address | CoreRewardAddress.RewardAddress, payload: WalletNew.Payload) =>
       Effect.map(derivationEffect, (derivation) => {
         const paymentSk = PrivateKey.fromBech32(derivation.paymentKey)
         const vk = VKey.fromPrivateKey(paymentSk)
@@ -435,8 +512,8 @@ const createPrivateKeyWallet = (
  */
 const createApiWallet = (_network: WalletNew.Network, config: ApiWalletConfig): WalletNew.ApiWallet => {
   const api = config.api
-  let cachedAddress: Address.Address | null = null
-  let cachedReward: RewardAddress.RewardAddress | null = null
+  let cachedAddress: CoreAddress.Address | null = null
+  let cachedReward: CoreRewardAddress.RewardAddress | null = null
 
   const getPrimaryAddress = Effect.gen(function* () {
     if (cachedAddress) return cachedAddress
@@ -448,12 +525,27 @@ const createApiWallet = (_network: WalletNew.Network, config: ApiWalletConfig): 
       try: () => api.getUnusedAddresses(),
       catch: (cause) => new WalletNew.WalletError({ message: (cause as Error).message, cause: cause as Error })
     })
-    const addr = used[0] ?? unused[0]
-    if (!addr) {
+    const addrStr = used[0] ?? unused[0]
+    if (!addrStr) {
       return yield* Effect.fail(new WalletNew.WalletError({ message: "Wallet API returned no addresses", cause: null }))
     }
-    cachedAddress = addr
-    return addr
+    // Convert address string to Core Address - support both Bech32 and hex formats
+    try {
+      cachedAddress = CoreAddress.fromBech32(addrStr)
+    } catch {
+      // Fallback to hex if Bech32 fails (some wallets return hex)
+      try {
+        cachedAddress = CoreAddress.fromHex(addrStr)
+      } catch (error) {
+        return yield* Effect.fail(
+          new WalletNew.WalletError({
+            message: `Invalid address format from wallet: ${addrStr}`,
+            cause: error as Error
+          })
+        )
+      }
+    }
+    return cachedAddress
   })
 
   const getPrimaryRewardAddress = Effect.gen(function* () {
@@ -462,7 +554,7 @@ const createApiWallet = (_network: WalletNew.Network, config: ApiWalletConfig): 
       try: () => api.getRewardAddresses(),
       catch: (cause) => new WalletNew.WalletError({ message: (cause as Error).message, cause: cause as Error })
     })
-    cachedReward = rewards[0] ?? null
+    cachedReward = rewards[0] ? Schema.decodeSync(CoreRewardAddress.RewardAddress)(rewards[0]) : null
     return cachedReward
   })
 
@@ -470,7 +562,7 @@ const createApiWallet = (_network: WalletNew.Network, config: ApiWalletConfig): 
   const effectInterface: WalletNew.ApiWalletEffect = {
     address: () => getPrimaryAddress,
     rewardAddress: () => getPrimaryRewardAddress,
-    signTx: (txOrHex: Transaction.Transaction | string, _context?: { utxos?: ReadonlyArray<UTxO.UTxO> }) =>
+    signTx: (txOrHex: Transaction.Transaction | string, _context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO> }) =>
       Effect.gen(function* () {
         const cbor = typeof txOrHex === "string" ? txOrHex : Transaction.toCBORHex(txOrHex)
         const witnessHex = yield* Effect.tryPromise({
@@ -483,10 +575,12 @@ const createApiWallet = (_network: WalletNew.Network, config: ApiWalletConfig): 
           )
         )
       }),
-    signMessage: (address: Address.Address | RewardAddress.RewardAddress, payload: WalletNew.Payload) =>
+    signMessage: (address: CoreAddress.Address | CoreRewardAddress.RewardAddress, payload: WalletNew.Payload) =>
       Effect.gen(function* () {
+        // Convert Core Address to bech32 string for the CIP-30 API
+        const addressStr = address instanceof CoreAddress.Address ? CoreAddress.toBech32(address) : address
         const result = yield* Effect.tryPromise({
-          try: () => api.signData(address, payload),
+          try: () => api.signData(addressStr, payload),
           catch: (cause) => new WalletNew.WalletError({ message: "User rejected message signing", cause })
         })
         return { payload, signature: result.signature }
@@ -494,10 +588,12 @@ const createApiWallet = (_network: WalletNew.Network, config: ApiWalletConfig): 
     submitTx: (txOrHex: Transaction.Transaction | string) =>
       Effect.gen(function* () {
         const cbor = typeof txOrHex === "string" ? txOrHex : Transaction.toCBORHex(txOrHex)
-        return yield* Effect.tryPromise({
+        const txHashHex = yield* Effect.tryPromise({
           try: () => api.submitTx(cbor),
           catch: (cause) => new WalletNew.WalletError({ message: (cause as Error).message, cause: cause as Error })
         })
+        // Parse the string hash to TransactionHash
+        return Schema.decodeSync(TransactionHash.FromHex)(txHashHex)
       })
   }
 
@@ -567,7 +663,8 @@ const createApiWalletClient = (network: NetworkId, config: ApiWalletConfig): Api
 const createSigningClient = (
   network: NetworkId,
   providerConfig: ProviderConfig,
-  walletConfig: SeedWalletConfig | PrivateKeyWalletConfig | ApiWalletConfig
+  walletConfig: SeedWalletConfig | PrivateKeyWalletConfig | ApiWalletConfig,
+  slotConfig?: Time.SlotConfig
 ): SigningClient => {
   const provider = createProvider(providerConfig)
   const walletNetwork = toWalletNetwork(network)
@@ -579,15 +676,52 @@ const createSigningClient = (
         ? createPrivateKeyWallet(walletNetwork, walletConfig)
         : createApiWallet(walletNetwork, walletConfig)
 
+  // Enhanced signTx that automatically fetches reference UTxOs from the network
+  const signTxWithAutoFetch = (
+    txOrHex: Transaction.Transaction | string,
+    context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
+  ): Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, WalletNew.WalletError> =>
+    Effect.gen(function* () {
+      const tx =
+        typeof txOrHex === "string"
+          ? yield* ParseResult.decodeUnknownEither(Transaction.FromCBORHex())(txOrHex).pipe(
+              Effect.mapError(
+                (cause) => new WalletNew.WalletError({ message: `Failed to decode transaction: ${cause}`, cause })
+              )
+            )
+          : txOrHex
+
+      // If referenceUtxos already provided, use them directly
+      if (context?.referenceUtxos && context.referenceUtxos.length > 0) {
+        return yield* wallet.Effect.signTx(tx, context)
+      }
+
+      // Auto-fetch reference UTxOs from the network if the transaction has reference inputs
+      let referenceUtxos: ReadonlyArray<CoreUTxO.UTxO> = []
+      if (tx.body.referenceInputs && tx.body.referenceInputs.length > 0) {
+        // Fetch reference UTxOs from the provider
+        referenceUtxos = yield* provider.Effect.getUtxosByOutRef(tx.body.referenceInputs).pipe(
+          Effect.mapError(
+            (e) => new WalletNew.WalletError({ message: `Failed to fetch reference UTxOs: ${e.message}`, cause: e })
+          )
+        )
+      }
+
+      return yield* wallet.Effect.signTx(tx, { ...context, referenceUtxos })
+    })
+
   const effectInterface = {
     ...wallet.Effect,
     ...provider.Effect,
+    // Override signTx with auto-fetch capability
+    signTx: signTxWithAutoFetch,
     getWalletUtxos: () => Effect.flatMap(wallet.Effect.address(), (addr) => provider.Effect.getUtxos(addr)),
     getWalletDelegation: () =>
       Effect.flatMap(wallet.Effect.rewardAddress(), (rewardAddr) => {
         if (!rewardAddr)
           return Effect.fail(new Provider.ProviderError({ message: "No reward address configured", cause: null }))
-        return provider.Effect.getDelegation(rewardAddr)
+        const coreRewardAddr = Schema.decodeSync(CoreRewardAddress.RewardAddress)(rewardAddr)
+        return provider.Effect.getDelegation(coreRewardAddr)
       })
   }
 
@@ -598,6 +732,11 @@ const createSigningClient = (
   return {
     ...provider,
     ...wallet,
+    // Override signTx with auto-fetch capability (must come after ...wallet to override)
+    signTx: (
+      txOrHex: Transaction.Transaction | string,
+      context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
+    ) => Effect.runPromise(signTxWithAutoFetch(txOrHex, context)),
     // Promise methods call Effect implementations
     getWalletUtxos,
     getWalletDelegation: () => Effect.runPromise(effectInterface.getWalletDelegation()),
@@ -608,7 +747,8 @@ const createSigningClient = (
       // Protocol parameters are auto-fetched from provider during build()
       return makeTxBuilder({
         provider, // Pass provider for submission
-        wallet // Pass wallet for signing
+        wallet, // Pass wallet for signing
+        slotConfig // Pass slot config for time conversion
       })
     },
     // Effect namespace
@@ -704,6 +844,7 @@ export function createClient(config: {
   network?: NetworkId
   provider: ProviderConfig
   wallet: ReadOnlyWalletConfig
+  slotConfig?: Time.SlotConfig
 }): ReadOnlyClient
 
 // Provider + Seed Wallet → SigningClient
@@ -711,6 +852,7 @@ export function createClient(config: {
   network?: NetworkId
   provider: ProviderConfig
   wallet: SeedWalletConfig
+  slotConfig?: Time.SlotConfig
 }): SigningClient
 
 // Provider + PrivateKey Wallet → SigningClient
@@ -718,6 +860,7 @@ export function createClient(config: {
   network?: NetworkId
   provider: ProviderConfig
   wallet: PrivateKeyWalletConfig
+  slotConfig?: Time.SlotConfig
 }): SigningClient
 
 // Provider + API Wallet → SigningClient
@@ -725,6 +868,7 @@ export function createClient(config: {
   network?: NetworkId
   provider: ProviderConfig
   wallet: ApiWalletConfig
+  slotConfig?: Time.SlotConfig
 }): SigningClient
 
 // Provider only → ProviderOnlyClient
@@ -750,6 +894,7 @@ export function createClient(config?: {
   network?: NetworkId
   provider?: ProviderConfig
   wallet?: WalletConfig
+  slotConfig?: Time.SlotConfig
 }):
   | MinimalClient
   | ReadOnlyClient
@@ -759,17 +904,18 @@ export function createClient(config?: {
   | SigningWalletClient
   | ApiWalletClient {
   const network = config?.network ?? "mainnet"
+  const slotConfig = config?.slotConfig
 
   if (config?.provider && config?.wallet) {
     switch (config.wallet.type) {
       case "read-only":
-        return createReadOnlyClient(network, config.provider, config.wallet)
+        return createReadOnlyClient(network, config.provider, config.wallet, slotConfig)
       case "seed":
-        return createSigningClient(network, config.provider, config.wallet)
+        return createSigningClient(network, config.provider, config.wallet, slotConfig)
       case "private-key":
-        return createSigningClient(network, config.provider, config.wallet)
+        return createSigningClient(network, config.provider, config.wallet, slotConfig)
       case "api":
-        return createSigningClient(network, config.provider, config.wallet)
+        return createSigningClient(network, config.provider, config.wallet, slotConfig)
     }
   }
 

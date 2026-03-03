@@ -1,6 +1,6 @@
 ---
 title: sdk/wallet/WalletNew.ts
-nav_order: 184
+nav_order: 165
 parent: Modules
 ---
 
@@ -54,7 +54,7 @@ Useful for monitoring wallets and read-only operations without signing capabilit
 **Signature**
 
 ```ts
-export declare function makeWalletFromAddress(network: Network, address: Address.Address): ReadOnlyWallet
+export declare function makeWalletFromAddress(network: Network, address: CoreAddress.Address): ReadOnlyWallet
 ```
 
 Added in v2.0.0
@@ -139,17 +139,19 @@ API wallets handle both signing and submission through the wallet extension.
 export interface ApiWalletEffect extends ReadOnlyWalletEffect {
   readonly signTx: (
     tx: Transaction.Transaction | string,
-    context?: { utxos?: ReadonlyArray<UTxO.UTxO> }
+    context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
   ) => Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, WalletError>
   readonly signMessage: (
-    address: Address.Address | RewardAddress.RewardAddress,
+    address: CoreAddress.Address | RewardAddress.RewardAddress,
     payload: Payload
   ) => Effect.Effect<SignedMessage, WalletError>
   /**
    * Submit transaction directly through the wallet API.
    * API wallets can submit without requiring a separate provider.
    */
-  readonly submitTx: (tx: Transaction.Transaction | string) => Effect.Effect<string, WalletError>
+  readonly submitTx: (
+    tx: Transaction.Transaction | string
+  ) => Effect.Effect<TransactionHash.TransactionHash, WalletError>
 }
 ```
 
@@ -205,7 +207,7 @@ Suitable for read-only applications that need wallet address information.
 
 ```ts
 export interface ReadOnlyWalletEffect {
-  readonly address: () => Effect.Effect<Address.Address, WalletError>
+  readonly address: () => Effect.Effect<CoreAddress.Address, WalletError>
   readonly rewardAddress: () => Effect.Effect<RewardAddress.RewardAddress | null, WalletError>
 }
 ```
@@ -255,14 +257,15 @@ export interface SigningWalletEffect extends ReadOnlyWalletEffect {
   /**
    * Sign a transaction given its structured representation. UTxOs required for correctness
    * (e.g. to determine required signers) must be supplied by the caller (client) and not
-   * fetched internally.
+   * fetched internally. Reference UTxOs are used to extract required signers from native scripts
+   * that are used via reference inputs.
    */
   readonly signTx: (
     tx: Transaction.Transaction | string,
-    context?: { utxos?: ReadonlyArray<UTxO.UTxO> }
+    context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
   ) => Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, WalletError>
   readonly signMessage: (
-    address: Address.Address | RewardAddress.RewardAddress,
+    address: CoreAddress.Address | RewardAddress.RewardAddress,
     payload: Payload
   ) => Effect.Effect<SignedMessage, WalletError>
 }

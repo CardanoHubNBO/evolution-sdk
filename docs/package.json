@@ -1,6 +1,6 @@
 {
   "name": "docs",
-  "version": "0.0.6",
+  "version": "0.0.25",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,17 +14,20 @@
   "dependencies": {
     "@evolution-sdk/devnet": "workspace:*",
     "@evolution-sdk/evolution": "workspace:*",
+    "@icons-pack/react-simple-icons": "^13.8.0",
     "@orama/orama": "^3.1.11",
     "@stackblitz/sdk": "^1.11.0",
     "fumadocs-core": "16.0.8",
     "fumadocs-mdx": "13.0.5",
     "fumadocs-twoslash": "^3.1.10",
     "fumadocs-ui": "16.0.8",
+    "lucide-react": "^0.562.0",
     "mermaid": "^11.12.1",
     "next": "16.0.1",
     "next-themes": "^0.4.6",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "react18-json-view": "^0.2.9",
     "twoslash": "^0.3.4"
   },
   "devDependencies": {
@@ -34,6 +37,7 @@
     "@types/node": "24.3.0",
     "@types/react": "^19.1.11",
     "@types/react-dom": "^19.1.7",
+    "baseline-browser-mapping": "^2.9.8",
     "postcss": "^8.5.6",
     "shiki": "^3.15.0",
     "tailwindcss": "^4.1.12",

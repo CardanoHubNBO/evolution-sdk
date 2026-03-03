@@ -5,12 +5,13 @@
 
 import { Schema } from "effect"
 
-import * as Assets from "../../Assets.js"
-import * as Datum from "../../Datum.js"
-import * as Delegation from "../../Delegation.js"
+import * as CoreAddress from "../../../Address.js"
+import * as CoreAssets from "../../../Assets/index.js"
+import * as PoolKeyHash from "../../../PoolKeyHash.js"
+import * as TransactionHash from "../../../TransactionHash.js"
+import * as CoreUTxO from "../../../UTxO.js"
 import type { EvalRedeemer } from "../../EvalRedeemer.js"
-import type * as ProtocolParameters from "../../ProtocolParameters.js"
-import type * as UTxO from "../../UTxO.js"
+import type * as Provider from "../Provider.js"
 
 // ============================================================================
 // Maestro API Response Schemas
@@ -23,54 +24,54 @@ export const MaestroProtocolParameters = Schema.Struct({
   min_fee_coefficient: Schema.String,
   min_fee_constant: Schema.Struct({
     ada: Schema.Struct({
-      lovelace: Schema.String,
-    }),
+      lovelace: Schema.String
+    })
   }),
   max_transaction_size: Schema.Struct({
-    bytes: Schema.String,
+    bytes: Schema.String
   }),
   max_value_size: Schema.Struct({
-    bytes: Schema.String,
+    bytes: Schema.String
   }),
   stake_credential_deposit: Schema.Struct({
     ada: Schema.Struct({
-      lovelace: Schema.String,
-    }),
+      lovelace: Schema.String
+    })
   }),
   stake_pool_deposit: Schema.Struct({
     ada: Schema.Struct({
-      lovelace: Schema.String,
-    }),
+      lovelace: Schema.String
+    })
   }),
   delegate_representative_deposit: Schema.Struct({
     ada: Schema.Struct({
-      lovelace: Schema.String,
-    }),
+      lovelace: Schema.String
+    })
   }),
   governance_action_deposit: Schema.Struct({
     ada: Schema.Struct({
-      lovelace: Schema.String,
-    }),
+      lovelace: Schema.String
+    })
   }),
   script_execution_prices: Schema.Struct({
     memory: Schema.String, // rational format "numerator/denominator"
-    cpu: Schema.String, // rational format "numerator/denominator"
+    cpu: Schema.String // rational format "numerator/denominator"
   }),
   max_execution_units_per_transaction: Schema.Struct({
     memory: Schema.String,
-    cpu: Schema.String,
+    cpu: Schema.String
   }),
   min_utxo_deposit_coefficient: Schema.String,
   collateral_percentage: Schema.String,
   max_collateral_inputs: Schema.String,
   min_fee_reference_scripts: Schema.Struct({
-    base: Schema.String,
+    base: Schema.String
   }),
   plutus_cost_models: Schema.Struct({
     plutus_v1: Schema.Array(Schema.Number),
     plutus_v2: Schema.Array(Schema.Number),
-    plutus_v3: Schema.Array(Schema.Number),
-  }),
+    plutus_v3: Schema.Array(Schema.Number)
+  })
 })
 
 /**
@@ -78,7 +79,7 @@ export const MaestroProtocolParameters = Schema.Struct({
  */
 export const MaestroAsset = Schema.Struct({
   unit: Schema.String,
-  amount: Schema.String,
+  amount: Schema.String
 })
 
 /**
@@ -88,7 +89,7 @@ export const MaestroDatumOption = Schema.Struct({
   type: Schema.Literal("hash", "inline"),
   hash: Schema.String,
   bytes: Schema.NullOr(Schema.String),
-  json: Schema.NullOr(Schema.Unknown),
+  json: Schema.NullOr(Schema.Unknown)
 })
 
 /**
@@ -98,7 +99,7 @@ export const MaestroScript = Schema.Struct({
   hash: Schema.String,
   type: Schema.Literal("native", "plutusv1", "plutusv2", "plutusv3"),
   bytes: Schema.NullOr(Schema.String),
-  json: Schema.NullOr(Schema.Unknown),
+  json: Schema.NullOr(Schema.Unknown)
 })
 
 /**
@@ -110,7 +111,7 @@ export const MaestroUTxO = Schema.Struct({
   assets: Schema.Array(MaestroAsset),
   address: Schema.String,
   datum: Schema.NullOr(MaestroDatumOption),
-  reference_script: Schema.NullOr(MaestroScript),
+  reference_script: Schema.NullOr(MaestroScript)
 })
 
 /**
@@ -118,7 +119,7 @@ export const MaestroUTxO = Schema.Struct({
  */
 export const MaestroDelegation = Schema.Struct({
   delegated_pool: Schema.NullOr(Schema.String),
-  rewards_available: Schema.String,
+  rewards_available: Schema.String
 })
 
 /**
@@ -130,8 +131,8 @@ export const MaestroTimestampedResponse = <A>(dataSchema: Schema.Schema<A>) =>
     last_updated: Schema.Struct({
       timestamp: Schema.String,
       block_slot: Schema.Number,
-      block_hash: Schema.String,
-    }),
+      block_hash: Schema.String
+    })
   })
 
 /**
@@ -144,8 +145,8 @@ export const MaestroPaginatedResponse = <A>(dataSchema: Schema.Schema<A>) =>
     last_updated: Schema.Struct({
       timestamp: Schema.String,
       block_slot: Schema.Number,
-      block_hash: Schema.String,
-    }),
+      block_hash: Schema.String
+    })
   })
 
 /**
@@ -177,7 +178,7 @@ export const parseDecimalFromRational = (rationalStr: string): number => {
  */
 export const transformProtocolParameters = (
   maestroParams: Schema.Schema.Type<typeof MaestroProtocolParameters>
-): ProtocolParameters.ProtocolParameters => {
+): Provider.ProtocolParameters => {
   return {
     minFeeA: parseInt(maestroParams.min_fee_coefficient),
     minFeeB: parseInt(maestroParams.min_fee_constant.ada.lovelace),
@@ -197,55 +198,61 @@ export const transformProtocolParameters = (
     minFeeRefScriptCostPerByte: parseInt(maestroParams.min_fee_reference_scripts.base),
     costModels: {
       PlutusV1: Object.fromEntries(
-        maestroParams.plutus_cost_models.plutus_v1.map(
-          (value: number, index: number) => [index.toString(), value]
-        )
+        maestroParams.plutus_cost_models.plutus_v1.map((value: number, index: number) => [index.toString(), value])
       ),
       PlutusV2: Object.fromEntries(
-        maestroParams.plutus_cost_models.plutus_v2.map(
-          (value: number, index: number) => [index.toString(), value]
-        )
+        maestroParams.plutus_cost_models.plutus_v2.map((value: number, index: number) => [index.toString(), value])
       ),
       PlutusV3: Object.fromEntries(
-        maestroParams.plutus_cost_models.plutus_v3.map(
-          (value: number, index: number) => [index.toString(), value]
-        )
-      ),
-    },
+        maestroParams.plutus_cost_models.plutus_v3.map((value: number, index: number) => [index.toString(), value])
+      )
+    }
   }
 }
 
 /**
  * Transform Maestro datum option to Evolution SDK format
+ * TODO: Convert to Core datum type when available
  */
 export const transformDatumOption = (
-  maestroDatum?: Schema.Schema.Type<typeof MaestroDatumOption> | null
-): Datum.Datum | undefined => {
-  if (!maestroDatum) return undefined
-
-  if (maestroDatum.type === "inline" && maestroDatum.bytes) {
-    return Datum.makeInlineDatum(maestroDatum.bytes)
-  } else if (maestroDatum.type === "hash") {
-    return Datum.makeDatumHash(maestroDatum.hash)
-  }
-
+  _maestroDatum?: Schema.Schema.Type<typeof MaestroDatumOption> | null
+): undefined => {
+  // TODO: Handle datum when Core types support it
+  // if (!maestroDatum) return undefined
+  // if (maestroDatum.type === "inline" && maestroDatum.bytes) {
+  //   return Datum.makeInlineDatum(maestroDatum.bytes)
+  // } else if (maestroDatum.type === "hash") {
+  //   return Datum.makeDatumHash(maestroDatum.hash)
+  // }
   return undefined
 }
 
 /**
- * Transform Maestro assets array to Evolution SDK assets format
+ * Transform Maestro assets array to Core Assets format
  */
 export const transformAssets = (
   maestroAssets: ReadonlyArray<Schema.Schema.Type<typeof MaestroAsset>>
-): Assets.Assets => {
-  let assets = Assets.empty()
+): CoreAssets.Assets => {
+  let lovelace = 0n
+  const multiAssetEntries: Array<[string, bigint]> = []
 
   for (const asset of maestroAssets) {
     if (asset.unit === "lovelace") {
-      assets = { ...assets, lovelace: BigInt(asset.amount) }
+      lovelace = BigInt(asset.amount)
     } else {
-      assets = { ...assets, [asset.unit]: BigInt(asset.amount) }
+      multiAssetEntries.push([asset.unit, BigInt(asset.amount)])
     }
+  }
+
+  // Build Core Assets starting with lovelace
+  let assets = CoreAssets.fromLovelace(lovelace)
+
+  // Add multi-assets using hex strings
+  for (const [unit, qty] of multiAssetEntries) {
+    // Parse unit - policyId is first 56 chars, assetName is remainder
+    const policyIdHex = unit.slice(0, 56)
+    const assetNameHex = unit.slice(56)
+    assets = CoreAssets.addByHex(assets, policyIdHex, assetNameHex, qty)
   }
 
   return assets
@@ -253,54 +260,31 @@ export const transformAssets = (
 
 /**
  * Transform Maestro script reference to Evolution SDK format
+ * TODO: Convert to Core script type when available
  */
-export const transformScriptRef = (
-  maestroScript?: Schema.Schema.Type<typeof MaestroScript> | null
-) => {
-  if (!maestroScript || !maestroScript.bytes) {
-    return undefined
-  }
-
-  switch (maestroScript.type) {
-    case "native":
-      return {
-        type: "Native" as const,
-        script: maestroScript.bytes,
-      }
-    case "plutusv1":
-      return {
-        type: "PlutusV1" as const,
-        script: maestroScript.bytes,
-      }
-    case "plutusv2":
-      return {
-        type: "PlutusV2" as const,
-        script: maestroScript.bytes,
-      }
-    case "plutusv3":
-      return {
-        type: "PlutusV3" as const,
-        script: maestroScript.bytes,
-      }
-    default:
-      return undefined
-  }
+export const transformScriptRef = (_maestroScript?: Schema.Schema.Type<typeof MaestroScript> | null) => {
+  // TODO: Handle script ref when Core types support it
+  return undefined
 }
 
 /**
- * Transform Maestro UTxO to Evolution SDK format
+ * Transform Maestro UTxO to Core UTxO format
  */
-export const transformUTxO = (
-  maestroUtxo: Schema.Schema.Type<typeof MaestroUTxO>
-): UTxO.UTxO => {
-  return {
-    txHash: maestroUtxo.tx_hash,
-    outputIndex: maestroUtxo.index,
-    assets: transformAssets(maestroUtxo.assets),
-    address: maestroUtxo.address,
-    datumOption: transformDatumOption(maestroUtxo.datum),
-    scriptRef: transformScriptRef(maestroUtxo.reference_script),
-  }
+export const transformUTxO = (maestroUtxo: Schema.Schema.Type<typeof MaestroUTxO>): CoreUTxO.UTxO => {
+  const assets = transformAssets(maestroUtxo.assets)
+  const address = CoreAddress.fromBech32(maestroUtxo.address)
+  const transactionId = TransactionHash.fromHex(maestroUtxo.tx_hash)
+
+  // TODO: Handle datum and script ref when Core types support them
+  // datumOption: transformDatumOption(maestroUtxo.datum),
+  // scriptRef: transformScriptRef(maestroUtxo.reference_script),
+
+  return new CoreUTxO.UTxO({
+    transactionId,
+    index: BigInt(maestroUtxo.index),
+    address,
+    assets
+  })
 }
 
 /**
@@ -308,11 +292,13 @@ export const transformUTxO = (
  */
 export const transformDelegation = (
   maestroDelegation: Schema.Schema.Type<typeof MaestroDelegation>
-): Delegation.Delegation => {
-  return Delegation.make(
-    maestroDelegation.delegated_pool || undefined,
-    BigInt(maestroDelegation.rewards_available)
-  )
+): Provider.Delegation => {
+  return {
+    poolId: maestroDelegation.delegated_pool
+      ? Schema.decodeSync(PoolKeyHash.FromHex)(maestroDelegation.delegated_pool)
+      : null,
+    rewards: BigInt(maestroDelegation.rewards_available)
+  }
 }
 
 /**
@@ -323,5 +309,6 @@ export const transformEvaluationResult = (
 ): Array<EvalRedeemer> => {
   // For now, return as-is since we don't have the exact Maestro eval format
   // This will need to be updated based on actual Maestro evaluation response
+  // Note: May need to convert mem/steps to bigint when Maestro format is known
   return maestroResult as Array<EvalRedeemer>
 }

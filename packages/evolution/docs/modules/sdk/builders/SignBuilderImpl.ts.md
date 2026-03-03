@@ -1,6 +1,6 @@
 ---
 title: sdk/builders/SignBuilderImpl.ts
-nav_order: 153
+nav_order: 148
 parent: Modules
 ---
 
@@ -42,9 +42,12 @@ export declare const makeSignBuilder: (params: {
   transaction: Transaction.Transaction
   transactionWithFakeWitnesses: Transaction.Transaction
   fee: bigint
-  utxos: ReadonlyArray<UTxO.UTxO>
+  utxos: ReadonlyArray<CoreUTxO.UTxO>
+  referenceUtxos: ReadonlyArray<CoreUTxO.UTxO>
   provider: Provider.Provider
   wallet: Wallet
+  outputs: ReadonlyArray<TxOut.TransactionOutput>
+  availableUtxos: ReadonlyArray<CoreUTxO.UTxO>
 }) => SignBuilder
 ```
 

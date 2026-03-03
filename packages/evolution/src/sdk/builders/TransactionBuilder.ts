@@ -28,24 +28,85 @@
 import { Context, Data, Effect, Layer, Logger, LogLevel, Ref } from "effect"
 import type { Either } from "effect/Either"
 
-import type * as Coin from "../../core/Coin.js"
-import type * as CoreScript from "../../core/Script.js"
-import * as Transaction from "../../core/Transaction.js"
+import type * as CoreAddress from "../../Address.js"
+import * as CoreAssets from "../../Assets/index.js"
+import type * as AuxiliaryData from "../../AuxiliaryData.js"
+import type * as Certificate from "../../Certificate.js"
+import type * as Coin from "../../Coin.js"
+import type * as CostModel from "../../CostModel.js"
+import type * as PlutusData from "../../Data.js"
+import type * as KeyHash from "../../KeyHash.js"
+import type * as Mint from "../../Mint.js"
+import type * as Network from "../../Network.js"
+import type * as ProposalProcedures from "../../ProposalProcedures.js"
+import type * as RewardAccount from "../../RewardAccount.js"
+import type * as CoreScript from "../../Script.js"
+import * as Time from "../../Time/index.js"
+import * as Transaction from "../../Transaction.js"
+import type * as TxOut from "../../TxOut.js"
 import { runEffectPromise } from "../../utils/effect-runtime.js"
-import type * as Assets from "../Assets.js"
+import type * as CoreUTxO from "../../UTxO.js"
+import type * as VotingProcedures from "../../VotingProcedures.js"
 import type { EvalRedeemer } from "../EvalRedeemer.js"
-import { type Network, SLOT_CONFIG_NETWORK, type SlotConfig } from "../Network.js"
-import type * as ProtocolParametersSDK from "../ProtocolParameters.js"
 import type * as Provider from "../provider/Provider.js"
-import type * as Script from "../Script.js"
-import type * as UTxO from "../UTxO.js"
 import type * as WalletNew from "../wallet/WalletNew.js"
 import type { CoinSelectionAlgorithm, CoinSelectionFunction } from "./CoinSelection.js"
+import { createAddSignerProgram } from "./operations/AddSigner.js"
 import { attachScriptToState } from "./operations/Attach.js"
+import { createAttachMetadataProgram } from "./operations/AttachMetadata.js"
 import { createCollectFromProgram } from "./operations/Collect.js"
-import type { CollectFromParams, PayToAddressParams, ReadFromParams } from "./operations/Operations.js"
+import {
+  createAuthCommitteeHotProgram,
+  createDeregisterDRepProgram,
+  createRegisterDRepProgram,
+  createResignCommitteeColdProgram,
+  createUpdateDRepProgram
+} from "./operations/Governance.js"
+import { createMintAssetsProgram } from "./operations/Mint.js"
+import type {
+  AddSignerParams,
+  AttachMetadataParams,
+  AuthCommitteeHotParams,
+  CollectFromParams,
+  DelegateToDRepParams,
+  DelegateToParams,
+  DelegateToPoolAndDRepParams,
+  DelegateToPoolParams,
+  DeregisterDRepParams,
+  DeregisterStakeParams,
+  MintTokensParams,
+  PayToAddressParams,
+  ProposeParams,
+  ReadFromParams,
+  RegisterAndDelegateToParams,
+  RegisterDRepParams,
+  RegisterPoolParams,
+  RegisterStakeParams,
+  ResignCommitteeColdParams,
+  RetirePoolParams,
+  SendAllParams,
+  UpdateDRepParams,
+  ValidityParams,
+  VoteParams,
+  WithdrawParams
+} from "./operations/Operations.js"
 import { createPayToAddressProgram } from "./operations/Pay.js"
+import { createRegisterPoolProgram, createRetirePoolProgram } from "./operations/Pool.js"
+import { createProposeProgram } from "./operations/Propose.js"
 import { createReadFromProgram } from "./operations/ReadFrom.js"
+import { createSendAllProgram } from "./operations/SendAll.js"
+import {
+  createDelegateToDRepProgram,
+  createDelegateToPoolAndDRepProgram,
+  createDelegateToPoolProgram,
+  createDelegateToProgram,
+  createDeregisterStakeProgram,
+  createRegisterAndDelegateToProgram,
+  createRegisterStakeProgram,
+  createWithdrawProgram
+} from "./operations/Stake.js"
+import { createSetValidityProgram } from "./operations/Validity.js"
+import { createVoteProgram } from "./operations/Vote.js"
 import { executeBalance } from "./phases/Balance.js"
 import { executeChangeCreation } from "./phases/ChangeCreation.js"
 import { executeCollateral } from "./phases/Collateral.js"
@@ -53,6 +114,7 @@ import { executeEvaluation } from "./phases/Evaluation.js"
 import { executeFallback } from "./phases/Fallback.js"
 import { executeFeeCalculation } from "./phases/FeeCalculation.js"
 import { executeSelection } from "./phases/Selection.js"
+import type { DeferredRedeemer } from "./RedeemerBuilder.js"
 import type { SignBuilder } from "./SignBuilder.js"
 import { makeSignBuilder } from "./SignBuilderImpl.js"
 import type { TransactionResultBase } from "./TransactionResult.js"
@@ -78,7 +140,15 @@ export class TransactionBuilderError extends Data.TaggedError("TransactionBuilde
 /**
  * Build phases
  */
-type Phase = "selection" | "changeCreation" | "feeCalculation" | "balance" | "evaluation" | "collateral" | "fallback" | "complete"
+type Phase =
+  | "selection"
+  | "changeCreation"
+  | "feeCalculation"
+  | "balance"
+  | "evaluation"
+  | "collateral"
+  | "fallback"
+  | "complete"
 
 /**
  * BuildContext - state machine context
@@ -88,24 +158,28 @@ interface PhaseContext {
   readonly attempt: number
   readonly calculatedFee: bigint
   readonly shortfall: bigint
-  readonly changeOutputs: ReadonlyArray<UTxO.TxOutput>
-  readonly leftoverAfterFee: Assets.Assets
+  readonly changeOutputs: ReadonlyArray<TxOut.TransactionOutput>
+  readonly leftoverAfterFee: CoreAssets.Assets
   readonly canUnfrack: boolean
 }
 
-// const PhaseContextTag = Context.GenericTag<Ref.Ref<BuildContext>>("PhaseContext")
 export class PhaseContextTag extends Context.Tag("PhaseContextTag")<PhaseContextTag, Ref.Ref<PhaseContext>>() {}
-// export class TxContext extends Context.Tag("TxContext")<TxContext, TxContextData>() {}
 
 // Initial state for transaction builder
 const initialTxBuilderState: TxBuilderState = {
   selectedUtxos: [],
   outputs: [],
   scripts: new Map(),
-  totalOutputAssets: { lovelace: 0n },
-  totalInputAssets: { lovelace: 0n },
+  totalOutputAssets: CoreAssets.zero,
+  totalInputAssets: CoreAssets.zero,
   redeemers: new Map(),
-  referenceInputs: []
+  deferredRedeemers: new Map(),
+  referenceInputs: [],
+  certificates: [],
+  withdrawals: new Map(),
+  poolDeposits: new Map(),
+  requiredSigners: [],
+  auxiliaryData: undefined
 }
 
 /**
@@ -127,7 +201,9 @@ const resolveProtocolParameters = (
         minFeeCoefficient: BigInt(params.minFeeA),
         minFeeConstant: BigInt(params.minFeeB),
         coinsPerUtxoByte: params.coinsPerUtxoByte,
-        maxTxSize: params.maxTxSize
+        maxTxSize: params.maxTxSize,
+        priceMem: params.priceMem,
+        priceStep: params.priceStep
       })
     )
   }
@@ -148,7 +224,7 @@ const resolveProtocolParameters = (
 const resolveChangeAddress = (
   config: TxBuilderConfig,
   options?: BuildOptions
-): Effect.Effect<string, TransactionBuilderError | WalletNew.WalletError> => {
+): Effect.Effect<CoreAddress.Address, TransactionBuilderError | WalletNew.WalletError> => {
   if (options?.changeAddress) {
     return Effect.succeed(options.changeAddress)
   }
@@ -173,7 +249,7 @@ const resolveAvailableUtxos = (
   config: TxBuilderConfig,
   options?: BuildOptions
 ): Effect.Effect<
-  ReadonlyArray<UTxO.UTxO>,
+  ReadonlyArray<CoreUTxO.UTxO>,
   TransactionBuilderError | WalletNew.WalletError | Provider.ProviderError
 > => {
   if (options?.availableUtxos) {
@@ -194,6 +270,97 @@ const resolveAvailableUtxos = (
 }
 
 /**
+ * Ogmios error response structure for script failures.
+ */
+interface OgmiosValidatorError {
+  validator: { index: number; purpose: string }
+  error: {
+    code: number
+    message: string
+    data: {
+      validationError: string
+      traces: Array<string>
+    }
+  }
+}
+
+/**
+ * Parse Ogmios/provider error response into raw ScriptFailure array.
+ * Returns failures without labels - enrichment happens in Evaluation phase.
+ */
+const parseProviderError = (error: unknown): Array<ScriptFailure> => {
+  const failures: Array<ScriptFailure> = []
+
+  // Navigate through error chain to find the response body
+  const findErrorData = (e: unknown): Array<OgmiosValidatorError> | undefined => {
+    if (!e || typeof e !== "object") return undefined
+
+    const obj = e as Record<string, unknown>
+
+    // Direct data property (from ProviderError cause chain)
+    if (obj.cause && typeof obj.cause === "object") {
+      const cause = obj.cause as Record<string, unknown>
+
+      // ResponseError with response.body
+      if (cause.response && typeof cause.response === "object") {
+        const resp = cause.response as Record<string, unknown>
+        if (resp.body && typeof resp.body === "object") {
+          const body = resp.body as Record<string, unknown>
+          if (body.error && typeof body.error === "object") {
+            const err = body.error as Record<string, unknown>
+            if (Array.isArray(err.data)) {
+              return err.data as Array<OgmiosValidatorError>
+            }
+          }
+        }
+      }
+
+      // Try description field which contains the JSON string
+      if (typeof cause.description === "string") {
+        try {
+          const match = cause.description.match(/\{.*\}/s)
+          if (match) {
+            const parsed = JSON.parse(match[0])
+            if (parsed.error?.data && Array.isArray(parsed.error.data)) {
+              return parsed.error.data as Array<OgmiosValidatorError>
+            }
+          }
+        } catch {
+          // JSON parse failed, continue looking
+        }
+      }
+
+      // Recurse into cause
+      return findErrorData(cause)
+    }
+
+    return undefined
+  }
+
+  const errorData = findErrorData(error)
+
+  if (!errorData) {
+    return failures
+  }
+
+  // Process each validator error (raw, without labels)
+  for (const validatorError of errorData) {
+    const { error: err, validator } = validatorError
+    const { index, purpose } = validator
+    const { traces, validationError } = err.data
+
+    failures.push({
+      purpose,
+      index,
+      validationError,
+      traces: traces ?? []
+    })
+  }
+
+  return failures
+}
+
+/**
  * Resolve evaluator from options, provider, or return undefined.
  * Priority: BuildOptions.evaluator > provider.evaluateTx (wrapped) > undefined
  *
@@ -209,16 +376,30 @@ const resolveEvaluator = (config: TxBuilderConfig, options?: BuildOptions): Eval
   // Priority 2: Wrap provider's evaluateTx as an Evaluator
   if (config.provider) {
     return {
-      evaluate: (tx: string, additionalUtxos: ReadonlyArray<UTxO.UTxO> | undefined, _context: EvaluationContext) =>
-        config.provider!.Effect.evaluateTx(tx, additionalUtxos ? [...additionalUtxos] : undefined).pipe(
-          Effect.mapError(
-            (providerError) =>
-              new EvaluationError({
-                message: "Provider evaluation failed",
-                cause: providerError
-              })
-          )
+      evaluate: (
+        tx: Transaction.Transaction,
+        additionalUtxos: ReadonlyArray<CoreUTxO.UTxO> | undefined,
+        _context: EvaluationContext
+      ) => {
+        // Provider-based evaluators (Ogmios, Blockfrost) resolve UTxOs from chain.
+        // By default, don't pass additionalUtxos to avoid OverlappingAdditionalUtxo errors.
+        // Use passAdditionalUtxos: true for edge cases (e.g., UTxOs not yet on chain).
+        const utxosToPass = options?.passAdditionalUtxos
+          ? (additionalUtxos as Array<CoreUTxO.UTxO> | undefined)
+          : undefined
+
+        return config.provider!.Effect.evaluateTx(tx, utxosToPass).pipe(
+          Effect.mapError((providerError) => {
+            // Parse provider error into structured failures
+            const failures = parseProviderError(providerError)
+            return new EvaluationError({
+              message: `Provider evaluation failed: ${providerError.message}`,
+              cause: providerError,
+              failures
+            })
+          })
         )
+      }
     }
   }
 
@@ -227,21 +408,26 @@ const resolveEvaluator = (config: TxBuilderConfig, options?: BuildOptions): Eval
 }
 
 /**
- * Resolve slot configuration from config network or BuildOptions override.
- * Priority: BuildOptions.slotConfig > SLOT_CONFIG_NETWORK[config.network] > SLOT_CONFIG_NETWORK.Mainnet (default)
+ * Resolve slot configuration from BuildOptions, TxBuilderConfig, or network default.
+ * Priority: BuildOptions.slotConfig > TxBuilderConfig.slotConfig > SLOT_CONFIG_NETWORK[config.network]
  *
  * Slot configuration defines the relationship between slots and Unix time,
- * required for UPLC evaluation of time-based validators.
+ * required for UPLC evaluation of time-based validators and validity interval conversion.
  */
-const resolveSlotConfig = (config: TxBuilderConfig, options?: BuildOptions): SlotConfig => {
-  // Priority 1: Explicit slot config from BuildOptions (for custom networks)
+const resolveSlotConfig = (config: TxBuilderConfig, options?: BuildOptions): Time.SlotConfig => {
+  // Priority 1: Explicit slot config from BuildOptions (per-transaction override)
   if (options?.slotConfig) {
     return options.slotConfig
   }
 
-  // Priority 2: Network-specific slot config from TxBuilderConfig
-  const network: Network = config.network ?? "Mainnet"
-  return SLOT_CONFIG_NETWORK[network]
+  // Priority 2: Slot config from TxBuilderConfig (set at client level)
+  if (config.slotConfig) {
+    return config.slotConfig
+  }
+
+  // Priority 3: Network-specific slot config preset
+  const network: Network.Network = config.network ?? "Mainnet"
+  return Time.SLOT_CONFIG_NETWORK[network]
 }
 
 /**
@@ -251,7 +437,8 @@ const resolveSlotConfig = (config: TxBuilderConfig, options?: BuildOptions): Slo
 const assembleFinalResult = (
   config: TxBuilderConfig,
   transaction: Transaction.Transaction,
-  txWithFakeWitnesses: Transaction.Transaction
+  txWithFakeWitnesses: Transaction.Transaction,
+  availableUtxos: ReadonlyArray<CoreUTxO.UTxO>
 ): Effect.Effect<SignBuilder | TransactionResultBase, never, PhaseContextTag | TxContext> =>
   Effect.gen(function* () {
     const buildCtxRef = yield* PhaseContextTag
@@ -267,8 +454,12 @@ const assembleFinalResult = (
         transactionWithFakeWitnesses: txWithFakeWitnesses,
         fee: buildCtx.calculatedFee,
         utxos: state.selectedUtxos,
+        referenceUtxos: state.referenceInputs,
         provider: config.provider!,
-        wallet
+        wallet,
+        // Pass raw data for lazy chainResult computation
+        outputs: state.outputs,
+        availableUtxos
       })
     }
 
@@ -328,13 +519,17 @@ const assembleAndValidateTransaction = Effect.gen(function* () {
   const transaction = yield* assembleTransaction(inputs, allOutputs, buildCtx.calculatedFee)
 
   // SAFETY CHECK: Validate transaction size against protocol limit
-  const fakeWitnessSet = yield* buildFakeWitnessSet(selectedUtxos)
+  // Include collateral UTxOs in witness estimation - they require VKey witnesses too!
+  const allUtxosForWitnesses = finalState.collateral
+    ? [...selectedUtxos, ...finalState.collateral.inputs]
+    : selectedUtxos
+  const fakeWitnessSet = yield* buildFakeWitnessSet(allUtxosForWitnesses)
 
   const txWithFakeWitnesses = new Transaction.Transaction({
     body: transaction.body,
     witnessSet: fakeWitnessSet,
     isValid: true,
-    auxiliaryData: null
+    auxiliaryData: finalState.auxiliaryData ?? null
   })
 
   const txSizeWithWitnesses = yield* calculateTransactionSize(txWithFakeWitnesses)
@@ -425,7 +620,7 @@ const makeBuild = (
     )
 
     // Assemble and return final result
-    return yield* assembleFinalResult(config, transaction, txWithFakeWitnesses)
+    return yield* assembleFinalResult(config, transaction, txWithFakeWitnesses, availableUtxos)
   }).pipe(
     Effect.provideServiceEffect(TxContext, Ref.make(initialTxBuilderState)),
     Effect.provideService(BuildOptionsTag, {
@@ -442,29 +637,9 @@ const makeBuild = (
         calculatedFee: 0n,
         shortfall: 0n,
         changeOutputs: [],
-        leftoverAfterFee: { lovelace: 0n },
+        leftoverAfterFee: CoreAssets.zero,
         canUnfrack: options?.unfrack !== undefined
       })
-    )
-  )
-
-// Core Effect logic for chaining
-const chainEffectCore = (
-  config: TxBuilderConfig,
-  programs: Array<ProgramStep>,
-  _options: BuildOptions = DEFAULT_BUILD_OPTIONS
-) =>
-  Effect.gen(function* () {
-    // Chain logic: Execute programs and return intermediate state
-    return {} as ChainResult
-  }).pipe(
-    Effect.provideServiceEffect(TxContext, Ref.make(initialTxBuilderState)),
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: "Chain failed",
-          cause: error
-        })
     )
   )
 
@@ -482,10 +657,11 @@ const buildPartialEffectCore = (
     return {} as Transaction.Transaction
   }).pipe(
     Effect.provideServiceEffect(TxContext, Ref.make(initialTxBuilderState)),
+    Effect.provideService(TxBuilderConfigTag, config),
     Effect.mapError(
       (error) =>
         new TransactionBuilderError({
-          message: "Partial build failed",
+          message: `Partial build failed: ${error.message}`,
           cause: error
         })
     )
@@ -494,38 +670,35 @@ const buildPartialEffectCore = (
 /**
  * Result type for transaction chaining operations.
  *
- * **NOTE: NOT YET IMPLEMENTED** - This interface is reserved for future implementation
- * of multi-transaction workflows. Current chain methods return stub implementations.
+ * Provides consumed and available UTxOs for building chained transactions.
+ * The available UTxOs include both remaining unspent inputs AND newly created outputs
+ * with pre-computed txHash, ready to be spent in subsequent transactions.
+ *
+ * Accessed via `SignBuilder.chainResult()` after calling `build()`.
  *
  * @since 2.0.0
  * @category model
- * @experimental
  */
 export interface ChainResult {
-  readonly transaction: Transaction.Transaction
-  readonly newOutputs: ReadonlyArray<UTxO.UTxO> // UTxOs created by this transaction
-  readonly updatedUtxos: ReadonlyArray<UTxO.UTxO> // Available UTxOs for next transaction (original - spent + new)
-  readonly spentUtxos: ReadonlyArray<UTxO.UTxO> // UTxOs consumed by this transaction
+  /** UTxOs consumed from availableUtxos by coin selection */
+  readonly consumed: ReadonlyArray<CoreUTxO.UTxO>
+  /** Available UTxOs: remaining unspent + newly created (with computed txHash) */
+  readonly available: ReadonlyArray<CoreUTxO.UTxO>
+  /** Pre-computed transaction hash (blake2b-256 of transaction body) */
+  readonly txHash: string
 }
-
-// ============================================================================
-// Evaluator Interface - Generic abstraction for script evaluation
-// ============================================================================
-// NOTE: These interfaces are reserved for future UPLC script evaluation support.
-// The createUPLCEvaluator function currently returns dummy data and is not yet implemented.
 
 /**
  * Data required by script evaluators: cost models, execution limits, and slot configuration.
  *
- * **NOTE: NOT YET IMPLEMENTED** - Reserved for future UPLC script evaluation support.
+ * Used by custom evaluators for local UPLC script evaluation.
  *
  * @since 2.0.0
  * @category model
- * @experimental
  */
 export interface EvaluationContext {
   /** Cost models for script evaluation */
-  readonly costModels: Uint8Array
+  readonly costModels: CostModel.CostModels
   /** Maximum execution steps allowed */
   readonly maxTxExSteps: bigint
   /** Maximum execution memory allowed */
@@ -541,12 +714,10 @@ export interface EvaluationContext {
 /**
  * Interface for evaluating transaction scripts and computing execution units.
  *
- * **NOTE: NOT YET IMPLEMENTED** - Reserved for future custom script evaluation support.
- * When implemented, this will enable custom evaluation strategies including local UPLC execution.
+ * Implement this interface to provide custom script evaluation strategies, such as local UPLC execution.
  *
  * @since 2.0.0
  * @category model
- * @experimental
  */
 export interface Evaluator {
   /**
@@ -556,87 +727,58 @@ export interface Evaluator {
    * @category methods
    */
   evaluate: (
-    tx: string,
-    additionalUtxos: ReadonlyArray<UTxO.UTxO> | undefined,
+    tx: Transaction.Transaction,
+    additionalUtxos: ReadonlyArray<CoreUTxO.UTxO> | undefined,
     context: EvaluationContext
   ) => Effect.Effect<ReadonlyArray<EvalRedeemer>, EvaluationError>
 }
 
 /**
- * Error type for failures in script evaluation.
+ * Represents a single script failure from Ogmios evaluation.
  *
- * **NOTE: NOT YET IMPLEMENTED** - Reserved for future script evaluation error handling.
+ * Contains all available information about which script failed and why,
+ * including optional labels from the user's operation definitions.
  *
  * @since 2.0.0
  * @category errors
- * @experimental
+ */
+export interface ScriptFailure {
+  /** Redeemer purpose: "spend", "mint", "withdraw", "publish" */
+  readonly purpose: string
+  /** Index within the purpose category */
+  readonly index: number
+  /** User-provided label for debugging (from operation params) */
+  readonly label?: string
+  /** Key used internally to track this redeemer (e.g., "txHash#index" for spend) */
+  readonly redeemerKey?: string
+  /** Script hash if available */
+  readonly scriptHash?: string
+  /** UTxO reference for spend redeemers */
+  readonly utxoRef?: string
+  /** Credential hash for withdraw/cert redeemers */
+  readonly credential?: string
+  /** Policy ID for mint redeemers */
+  readonly policyId?: string
+  /** Validation error message from the script */
+  readonly validationError: string
+  /** Execution traces emitted by the script */
+  readonly traces: ReadonlyArray<string>
+}
+
+/**
+ * Error type for failures in script evaluation.
+ *
+ * Enhanced with structured failure information including user-provided labels.
+ *
+ * @since 2.0.0
+ * @category errors
  */
 export class EvaluationError extends Data.TaggedError("EvaluationError")<{
-  readonly cause: unknown
+  readonly cause?: unknown
   readonly message?: string
+  /** Parsed script failures with labels */
+  readonly failures?: ReadonlyArray<ScriptFailure>
 }> {}
-
-// ============================================================================
-// Factory Functions
-// ============================================================================
-
-/**
- * Standard UPLC evaluation function signature (matches UPLC.eval_phase_two_raw).
- *
- * **NOTE: NOT YET IMPLEMENTED** - Reserved for future UPLC evaluation support.
- *
- * @since 2.0.0
- * @category types
- * @experimental
- */
-export type UPLCEvalFunction = (
-  tx_bytes: Uint8Array,
-  utxos_bytes_x: Array<Uint8Array>,
-  utxos_bytes_y: Array<Uint8Array>,
-  cost_mdls_bytes: Uint8Array,
-  initial_budget_n: bigint,
-  initial_budget_d: bigint,
-  slot_config_x: bigint,
-  slot_config_y: bigint,
-  slot_config_z: number
-) => Array<Uint8Array>
-
-/**
- * Creates an evaluator from a standard UPLC evaluation function.
- *
- * **NOTE: NOT YET IMPLEMENTED** - This function currently returns an evaluator
- * that produces dummy data. Reserved for future UPLC script evaluation support.
- *
- * @since 2.0.0
- * @category evaluators
- * @experimental
- */
-export const createUPLCEvaluator = (_evalFunction: UPLCEvalFunction): Evaluator => ({
-  evaluate: (_tx: string, _additionalUtxos: ReadonlyArray<UTxO.UTxO> | undefined, _context: EvaluationContext) =>
-    Effect.gen(function* () {
-      // Implementation: Call UPLC evaluation with provided parameters
-      // _evalFunction(
-      //   fromHex(_tx),
-      //   utxosToInputBytes(_additionalUtxos),
-      //   utxosToOutputBytes(_additionalUtxos),
-      //   _context.costModels,
-      //   _context.maxTxExSteps,
-      //   _context.maxTxExMem,
-      //   _context.slotConfig.zeroTime,
-      //   _context.slotConfig.zeroSlot,
-      //   _context.slotConfig.slotLength
-      // )
-
-      // Return dummy EvalRedeemer for now
-      const dummyEvalRedeemer: EvalRedeemer = {
-        ex_units: { mem: 1000000, steps: 5000000 },
-        redeemer_index: 0,
-        redeemer_tag: "spend"
-      }
-
-      return [dummyEvalRedeemer] as const
-    })
-})
 
 // ============================================================================
 // Provider Integration
@@ -695,7 +837,8 @@ export interface UnfrackAdaOptions {
   readonly subdividePercentages?: ReadonlyArray<number>
 
   /**
-   * Maximum ADA-only UTxOs to consolidate in one transaction
+   * Maximum ADA-only UTxOs to consolidate in one transaction.
+   * NOTE: Not yet implemented. Will hook into coin selection to merge dust UTxOs.
    * @default 20
    */
   readonly maxUtxosToConsolidate?: number
@@ -776,13 +919,13 @@ export interface BuildOptions {
    * // Use different account for change
    * builder.build({ changeAddress: wallet.addresses[5] })
    *
-   * // Custom address
-   * builder.build({ changeAddress: "addr_test1..." })
+   * // Custom Core Address
+   * builder.build({ changeAddress: Core.Address.fromBech32("addr_test1...") })
    * ```
    *
    * @since 2.0.0
    */
-  readonly changeAddress?: string
+  readonly changeAddress?: CoreAddress.Address
 
   /**
    * Override the available UTxOs for this specific transaction build.
@@ -807,7 +950,7 @@ export interface BuildOptions {
    *
    * @since 2.0.0
    */
-  readonly availableUtxos?: ReadonlyArray<UTxO.UTxO>
+  readonly availableUtxos?: ReadonlyArray<CoreUTxO.UTxO>
 
   /**
    * # Change Handling Strategy Matrix
@@ -895,6 +1038,37 @@ export interface BuildOptions {
   readonly evaluator?: Evaluator
 
   /**
+   * Pass additional UTxOs to provider-based evaluators.
+   *
+   * By default, provider evaluators (Ogmios, Blockfrost) don't receive additionalUtxos
+   * because they can resolve UTxOs from the chain, and passing them causes
+   * "OverlappingAdditionalUtxo" errors.
+   *
+   * Set to `true` for edge cases where you need to evaluate with UTxOs that
+   * are not yet on chain (e.g., chained transactions, emulator scenarios).
+   *
+   * Note: This option has no effect on custom evaluators (Aiken, Scalus) which
+   * always receive additionalUtxos since they cannot resolve from chain.
+   *
+   * @default false
+   * @since 2.0.0
+   */
+  readonly passAdditionalUtxos?: boolean
+
+  /**
+   * Format for encoding redeemers in the script data hash.
+   *
+   * - `"array"` (DEFAULT): Conway-era format, redeemers encoded as array
+   * - `"map"`: Babbage-era format, redeemers encoded as map
+   *
+   * Use `"map"` for Babbage compatibility or debugging.
+   *
+   * @default "array"
+   * @since 2.0.0
+   */
+  readonly scriptDataFormat?: "array" | "map"
+
+  /**
    * Custom slot configuration for script evaluation.
    *
    * By default, slot config is determined from the network (mainnet/preview/preprod).
@@ -922,7 +1096,7 @@ export interface BuildOptions {
    *
    * @since 2.0.0
    */
-  readonly slotConfig?: SlotConfig
+  readonly slotConfig?: Time.SlotConfig
 
   /**
    * Amount to set as collateral return output (in lovelace).
@@ -949,19 +1123,6 @@ export interface BuildOptions {
    * Named in respect to the Unfrack.It open source community
    */
   readonly unfrack?: UnfrackOptions
-
-  /**
-   * **EXPERIMENTAL**: Use state machine implementation instead of monolithic buildEffectCore
-   *
-   * When true, uses the experimental 6-phase state machine:
-   * - initialSelection → changeCreation → feeCalculation → balanceVerification → reselection → complete
-   *
-   * WARNING: Has known Context.Tag type inference issues. Use for testing only.
-   *
-   * @experimental
-   * @default false
-   */
-  readonly useStateMachine?: boolean
 
   /**
    * Enable debug logging during transaction build.
@@ -1097,14 +1258,49 @@ export interface TxBuilderConfig {
    * - `"Mainnet"`: Production network
    * - `"Preview"`: Preview testnet
    * - `"Preprod"`: Pre-production testnet
-   * - `"Custom"`: Custom network (emulator/devnet) - requires slotConfig in BuildOptions
+   * - `"Custom"`: Custom network (emulator/devnet) - requires slotConfig
    *
    * When omitted, defaults to "Mainnet".
    *
    * @default "Mainnet"
    * @since 2.0.0
    */
-  readonly network?: Network
+  readonly network?: Network.Network
+
+  /**
+   * Custom slot configuration for the network.
+   *
+   * Slot configuration defines the relationship between slots and Unix time,
+   * which is required for:
+   * - UPLC evaluation of time-based validators
+   * - Converting validity bounds (from/to) from Unix time to slots
+   *
+   * By default, slot config is determined from the network (mainnet/preview/preprod).
+   * Set this for custom networks (devnet, emulator, private chains).
+   *
+   * Priority: BuildOptions.slotConfig > TxBuilderConfig.slotConfig > SLOT_CONFIG_NETWORK[network]
+   *
+   * Use cases:
+   * - Devnet with custom genesis time
+   * - Emulator with specific slot configuration
+   * - Private networks with custom parameters
+   *
+   * Example:
+   * ```typescript
+   * makeTxBuilder({
+   *   slotConfig: {
+   *     zeroTime: clusterGenesisTime,
+   *     zeroSlot: 0n,
+   *     slotLength: 1000 // 1 second per slot
+   *   },
+   *   wallet,
+   *   provider
+   * })
+   * ```
+   *
+   * @since 2.0.0
+   */
+  readonly slotConfig?: Time.SlotConfig
 
   // Future fields:
   // readonly costModels?: Uint8Array // Cost models for script evaluation
@@ -1112,7 +1308,7 @@ export interface TxBuilderConfig {
 
 /**
  * Mutable state created FRESH on each build() call.
- * Uses Effect Ref for simple, sequential state updates within a single build.
+ * Contains all state needed during transaction construction.
  *
  * State lifecycle:
  * 1. Created fresh when build() is called
@@ -1120,47 +1316,38 @@ export interface TxBuilderConfig {
  * 3. Used to construct final transaction
  * 4. Discarded after build completes
  *
- * State modifications during execution:
- * - UTxOs selected from availableUtxos (config) → selectedUtxos (state)
- * - Outputs added during payToAddress operations
- * - Scripts attached when needed
- * - Assets tracked for balancing
- *
- * @since 2.0.0
- * @category state
- */
-/**
- * Mutable state created FRESH on each build() call.
- * Contains all Refs for transaction building state.
- *
- * Design: Stores SDK types (UTxO.UTxO), converts to core types during build.
- * This enables coin selection (needs full UTxO context) while maintaining
- * transaction-native assembly.
- *
- * @since 2.0.0
- * @category state
- */
-/**
- * Mutable state for transaction building.
- * Contains all state needed during transaction construction.
- *
  * @since 2.0.0
  * @category state
  */
 export interface TxBuilderState {
-  readonly selectedUtxos: ReadonlyArray<UTxO.UTxO> // SDK type: Array for ordering, converted at build
-  readonly outputs: ReadonlyArray<UTxO.TxOutput> // Transaction outputs (no txHash/outputIndex yet)
+  readonly selectedUtxos: ReadonlyArray<CoreUTxO.UTxO> // Core UTxO type
+  readonly outputs: ReadonlyArray<TxOut.TransactionOutput> // Transaction outputs (no txHash/outputIndex yet)
   readonly scripts: Map<string, CoreScript.Script> // Scripts attached to the transaction
-  readonly totalOutputAssets: Assets.Assets // Asset totals for balancing
-  readonly totalInputAssets: Assets.Assets // Asset totals for balancing
-  readonly redeemers: Map<string, RedeemerData> // Redeemer data for script inputs
-  readonly referenceInputs: ReadonlyArray<UTxO.UTxO> // Reference inputs (UTxOs with reference scripts)
+  readonly totalOutputAssets: CoreAssets.Assets // Asset totals for balancing
+  readonly totalInputAssets: CoreAssets.Assets // Asset totals for balancing
+  readonly redeemers: Map<string, RedeemerData> // Resolved redeemer data (static mode)
+  readonly deferredRedeemers: Map<string, DeferredRedeemerData> // Deferred redeemers (self/batch mode)
+  readonly referenceInputs: ReadonlyArray<CoreUTxO.UTxO> // Reference inputs (UTxOs with reference scripts)
+  readonly certificates: ReadonlyArray<Certificate.Certificate> // Certificates for staking operations
+  readonly withdrawals: Map<RewardAccount.RewardAccount, bigint> // Withdrawal amounts by reward account
+  readonly poolDeposits: Map<string, bigint> // Pool deposits keyed by pool key hash
+  readonly mint?: Mint.Mint // Assets being minted/burned (positive = mint, negative = burn)
+  readonly votingProcedures?: VotingProcedures.VotingProcedures // Voting procedures for governance actions (Conway)
+  readonly proposalProcedures?: ProposalProcedures.ProposalProcedures // Proposal procedures for governance actions (Conway)
   readonly collateral?: {
     // Collateral data for script transactions
-    readonly inputs: ReadonlyArray<UTxO.UTxO>
+    readonly inputs: ReadonlyArray<CoreUTxO.UTxO>
     readonly totalAmount: bigint
-    readonly returnOutput?: UTxO.TxOutput // Optional: only if there are leftover assets
+    readonly returnOutput?: TxOut.TransactionOutput // Optional: only if there are leftover assets
   }
+  readonly validity?: {
+    // Transaction validity interval (Unix times, converted to slots during assembly)
+    readonly from?: Time.UnixTime // validityIntervalStart
+    readonly to?: Time.UnixTime // ttl
+  }
+  readonly requiredSigners: ReadonlyArray<KeyHash.KeyHash> // Extra signers required (for script validation)
+  readonly auxiliaryData?: AuxiliaryData.AuxiliaryData // Auxiliary data (metadata, scripts, etc.)
+  readonly sendAllTo?: CoreAddress.Address // Target address for sendAll operation
 }
 
 /**
@@ -1171,30 +1358,38 @@ export interface TxBuilderState {
  * @category state
  */
 export interface RedeemerData {
-  readonly tag: "spend" | "mint" | "cert" | "reward"
-  readonly data: string // PlutusData CBOR hex
+  readonly tag: "spend" | "mint" | "cert" | "reward" | "vote"
+  readonly data: PlutusData.Data
   readonly exUnits?: {
     // Optional: from script evaluation
     readonly mem: bigint
     readonly steps: bigint
   }
+  /** Optional label for debugging - identifies this redeemer in error messages */
+  readonly label?: string
 }
 
 /**
- * Combined transaction context containing all necessary data for building.
+ * Deferred redeemer data for RedeemerBuilder patterns.
+ * Contains callback that will be resolved after coin selection completes.
  *
  * @since 2.0.0
- * @category context
+ * @category state
  */
-/**
- * Combined transaction context containing all necessary data for building.
- *
- * @since 2.0.0
- * @category context
- */
+export interface DeferredRedeemerData {
+  readonly tag: "spend" | "mint" | "cert" | "reward" | "vote"
+  readonly deferred: DeferredRedeemer
+  readonly exUnits?: {
+    readonly mem: bigint
+    readonly steps: bigint
+  }
+  /** Optional label for debugging - identifies this redeemer in error messages */
+  readonly label?: string
+}
+
 /**
  * Context service providing transaction building state to programs.
- * Directly holds the mutable state Ref - config is passed as a regular parameter.
+ * Holds the mutable state Ref - config is passed as a regular parameter.
  *
  * @since 2.0.0
  * @category context
@@ -1212,7 +1407,7 @@ export class TxContext extends Context.Tag("TxContext")<TxContext, Ref.Ref<TxBui
  * @since 2.0.0
  * @category context
  */
-export class ChangeAddressTag extends Context.Tag("ChangeAddress")<ChangeAddressTag, string>() {}
+export class ChangeAddressTag extends Context.Tag("ChangeAddress")<ChangeAddressTag, CoreAddress.Address>() {}
 
 /**
  * Resolved protocol parameters for the current build.
@@ -1242,7 +1437,7 @@ export class ProtocolParametersTag extends Context.Tag("ProtocolParameters")<
  */
 export class FullProtocolParametersTag extends Context.Tag("FullProtocolParameters")<
   FullProtocolParametersTag,
-  ProtocolParametersSDK.ProtocolParameters
+  Provider.ProtocolParameters
 >() {}
 
 /**
@@ -1265,7 +1460,10 @@ export class TxBuilderConfigTag extends Context.Tag("TxBuilderConfig")<TxBuilder
  * @since 2.0.0
  * @category context
  */
-export class AvailableUtxosTag extends Context.Tag("AvailableUtxos")<AvailableUtxosTag, ReadonlyArray<UTxO.UTxO>>() {}
+export class AvailableUtxosTag extends Context.Tag("AvailableUtxos")<
+  AvailableUtxosTag,
+  ReadonlyArray<CoreUTxO.UTxO>
+>() {}
 
 /**
  * Context tag providing BuildOptions for the current build.
@@ -1297,16 +1495,17 @@ export class BuildOptionsTag extends Context.Tag("BuildOptions")<BuildOptionsTag
  *
  * Type signature:
  * ```typescript
- * type ProgramStep = Effect.Effect<void, TransactionBuilderError, TxContext>
+ * type ProgramStep = Effect.Effect<void, TransactionBuilderError, TxContext | TxBuilderConfigTag>
  * ```
  *
  * Requirements from context:
  * - TxContext: Mutable state Ref (selected UTxOs, outputs, scripts, assets)
+ * - TxBuilderConfigTag: Builder configuration (provider, network, etc.)
  *
  * @since 2.0.0
  * @category types
  */
-export type ProgramStep = Effect.Effect<void, TransactionBuilderError, TxContext>
+export type ProgramStep = Effect.Effect<void, TransactionBuilderError, TxContext | TxBuilderConfigTag>
 
 // ============================================================================
 // Transaction Builder Interface - Hybrid Effect/Promise API
@@ -1393,7 +1592,40 @@ export interface TransactionBuilderBase {
   readonly collectFrom: (params: CollectFromParams) => this
 
   /**
-   * Attach a Plutus script to the transaction.
+   * Send all wallet assets to a recipient address.
+   *
+   * This operation collects all wallet UTxOs and creates a single output
+   * containing all assets minus the transaction fee. No change output is created.
+   *
+   * Use cases:
+   * - Draining a wallet completely
+   * - Consolidating all UTxOs into a single output
+   * - Migrating funds to a new address
+   *
+   * **Important**: This operation is mutually exclusive with `payToAddress` and `collectFrom`.
+   * When `sendAll` is used, all wallet UTxOs are automatically collected and the output
+   * is automatically created. Any existing outputs or inputs will cause an error.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * import { Address } from "@evolution-sdk/evolution"
+   *
+   * const tx = await client
+   *   .newTx()
+   *   .sendAll({ to: Address.fromBech32("addr1...") })
+   *   .build()
+   * ```
+   *
+   * @since 2.0.0
+   * @category builder-methods
+   */
+  readonly sendAll: (params: SendAllParams) => this
+
+  /**
+   * Attach a script to the transaction.
    *
    * Scripts must be attached before being referenced by transaction inputs, minting policies,
    * or certificate operations. The script is stored in the builder state and indexed by its hash
@@ -1404,20 +1636,63 @@ export interface TransactionBuilderBase {
    *
    * @example
    * ```typescript
-   * import * as Script from "./Script.js"
+   * import * as Script from "../../Script.js"
+   * import * as NativeScripts from "../../NativeScripts.js"
    *
-   * const script = Script.makePlutusV2Script("590a42590a3f01000...")
+   * const nativeScript = NativeScripts.makeScriptPubKey(keyHashBytes)
+   * const script = Script.fromNativeScript(nativeScript)
    *
    * const tx = await builder
-   *   .attachScript(script)
-   *   .collectFrom({ inputs: [scriptUtxo], redeemer: myRedeemer })
+   *   .attachScript({ script })
+   *   .mintAssets({ assets: { "<policyId><assetName>": 1000n } })
    *   .build()
    * ```
    *
    * @since 2.0.0
    * @category builder-methods
    */
-  readonly attachScript: (script: Script.Script) => this
+  readonly attachScript: (params: { script: CoreScript.Script }) => this
+
+  /**
+   * Mint or burn native tokens.
+   *
+   * Minting creates new tokens, burning destroys existing tokens.
+   * - Positive amounts: mint new tokens
+   * - Negative amounts: burn existing tokens
+   *
+   * Can be called multiple times; mints are merged by PolicyId and AssetName.
+   * If minting from a script policy, provide the redeemer and attach the script via attachScript().
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * // Mint tokens from a native script policy
+   * const tx = await builder
+   *   .mintAssets({
+   *     assets: {
+   *       "<policyId><assetName>": 1000n
+   *     }
+   *   })
+   *   .build()
+   *
+   * // Mint from Plutus script policy with redeemer
+   * const tx = await builder
+   *   .attachScript(mintingScript)
+   *   .mintAssets({
+   *     assets: {
+   *       "<policyId><assetName>": 1000n
+   *     },
+   *     redeemer: myRedeemer
+   *   })
+   *   .build()
+   * ```
+   *
+   * @since 2.0.0
+   * @category builder-methods
+   */
+  readonly mintAssets: (params: MintTokensParams) => this
 
   /**
    * Add reference inputs to the transaction.
@@ -1439,7 +1714,7 @@ export interface TransactionBuilderBase {
    *
    * @example
    * ```typescript
-   * import * as UTxO from "./UTxO.js"
+   * import * as UTxO from "../../UTxO.js"
    *
    * // Use reference script stored on-chain instead of attaching to transaction
    * const refScriptUtxo = await provider.getUtxoByTxHash("abc123...")
@@ -1454,6 +1729,562 @@ export interface TransactionBuilderBase {
    * @category builder-methods
    */
   readonly readFrom: (params: ReadFromParams) => this
+
+  /**
+   * Register a stake credential on-chain.
+   *
+   * Creates a stake registration certificate, enabling the credential to delegate
+   * to pools and receive rewards. Requires paying a stake key deposit (currently 2 ADA).
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly registerStake: (params: RegisterStakeParams) => this
+
+  /**
+   * Deregister a stake credential from the chain.
+   *
+   * Removes the stake credential registration and reclaims the deposit.
+   * All rewards must be withdrawn before deregistering.
+   *
+   * For script-controlled credentials, provide a redeemer. The redeemer can use:
+   * - **Static**: Direct Data value
+   * - **Self**: Callback receiving the indexed certificate
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly deregisterStake: (params: DeregisterStakeParams) => this
+
+  /**
+   * Delegate stake and/or voting power to a pool or DRep.
+   *
+   * Supports three delegation modes:
+   * - **Stake only**: Provide `poolKeyHash` to delegate to a stake pool
+   * - **Vote only**: Provide `drep` to delegate governance voting power (Conway)
+   * - **Both**: Provide both for combined stake + vote delegation
+   *
+   * For script-controlled credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @deprecated Use delegateToPool, delegateToDRep, or delegateToPoolAndDRep instead
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly delegateTo: (params: DelegateToParams) => this
+
+  /**
+   * Delegate stake to a pool.
+   *
+   * Creates a StakeDelegation certificate to delegate your stake credential
+   * to a specific stake pool for earning staking rewards.
+   *
+   * For script-controlled credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly delegateToPool: (params: DelegateToPoolParams) => this
+
+  /**
+   * Delegate voting power to a DRep.
+   *
+   * Creates a VoteDelegCert certificate to delegate your governance voting power
+   * to a Delegated Representative (Conway era).
+   *
+   * For script-controlled credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly delegateToDRep: (params: DelegateToDRepParams) => this
+
+  /**
+   * Delegate both stake and voting power.
+   *
+   * Creates a StakeVoteDelegCert certificate to simultaneously delegate your
+   * stake to a pool and your voting power to a DRep (Conway era).
+   *
+   * For script-controlled credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly delegateToPoolAndDRep: (params: DelegateToPoolAndDRepParams) => this
+
+  /**
+   * Withdraw staking rewards from a stake credential.
+   *
+   * Withdraws accumulated rewards to the transaction's change address.
+   * Use `amount: 0n` to trigger a stake validator without withdrawing rewards
+   * (useful for the coordinator pattern).
+   *
+   * For script-controlled credentials, provide a redeemer. The redeemer can use:
+   * - **Static**: Direct Data value
+   * - **Self**: Callback receiving the indexed withdrawal
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly withdraw: (params: WithdrawParams) => this
+
+  /**
+   * Register a stake credential and delegate in a single certificate.
+   *
+   * Combines registration and delegation into one certificate, reducing
+   * transaction size and fees. Available in Conway era onwards.
+   *
+   * Supports three delegation modes:
+   * - **Stake only**: Provide `poolKeyHash` to register and delegate to pool
+   * - **Vote only**: Provide `drep` to register and delegate voting power
+   * - **Both**: Provide both for combined registration + delegation
+   *
+   * For script-controlled credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category staking-methods
+   */
+  readonly registerAndDelegateTo: (params: RegisterAndDelegateToParams) => this
+
+  /**
+   * Register as a Delegated Representative (DRep).
+   *
+   * Registers a credential as a DRep for governance voting. Requires paying
+   * a DRep deposit. Optionally provide an anchor with metadata URL and hash.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly registerDRep: (params: RegisterDRepParams) => this
+
+  /**
+   * Update DRep metadata anchor.
+   *
+   * Updates the anchor (metadata URL + hash) for a registered DRep.
+   * For script-controlled DRep credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly updateDRep: (params: UpdateDRepParams) => this
+
+  /**
+   * Deregister as a DRep.
+   *
+   * Removes DRep registration and reclaims the deposit.
+   * For script-controlled DRep credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly deregisterDRep: (params: DeregisterDRepParams) => this
+
+  /**
+   * Authorize a committee hot credential.
+   *
+   * Authorizes a hot credential to act on behalf of a cold committee credential.
+   * The cold credential is kept offline for security; the hot credential signs
+   * governance actions.
+   *
+   * For script-controlled cold credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly authCommitteeHot: (params: AuthCommitteeHotParams) => this
+
+  /**
+   * Resign from the constitutional committee.
+   *
+   * Submits a resignation from committee membership. Optionally provide
+   * an anchor with resignation rationale.
+   *
+   * For script-controlled cold credentials, provide a redeemer.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly resignCommitteeCold: (params: ResignCommitteeColdParams) => this
+
+  /**
+   * Register or update a stake pool.
+   *
+   * Registers a new stake pool or updates existing pool parameters.
+   * Pool parameters include operator key, VRF key, costs, margin, reward account, etc.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category pool-methods
+   */
+  readonly registerPool: (params: RegisterPoolParams) => this
+
+  /**
+   * Retire a stake pool.
+   *
+   * Announces pool retirement effective at the specified epoch.
+   * The pool will continue operating until the retirement epoch.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @since 2.0.0
+   * @category pool-methods
+   */
+  readonly retirePool: (params: RetirePoolParams) => this
+
+  /**
+   * Set the transaction validity interval.
+   *
+   * Configures the time window during which the transaction is valid:
+   * - `from`: Transaction is valid after this time (converted to validityIntervalStart slot)
+   * - `to`: Transaction expires after this time (converted to ttl slot)
+   *
+   * Times are Unix timestamps in milliseconds. At least one bound must be specified.
+   * For time-locked scripts, `to` is typically required for script evaluation.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * import * as Time from "@evolution-sdk/Time"
+   *
+   * // Transaction valid for 10 minutes from now
+   * const tx = await builder
+   *   .setValidity({
+   *     from: Time.now(),
+   *     to: Time.now() + 600_000n  // 10 minutes
+   *   })
+   *   .build()
+   *
+   * // Only set expiration (most common)
+   * const tx = await builder
+   *   .setValidity({ to: Time.now() + 300_000n })  // 5 minute TTL
+   *   .build()
+   * ```
+   *
+   * @since 2.0.0
+   * @category validity-methods
+   */
+  readonly setValidity: (params: ValidityParams) => this
+
+  /**
+   * Submit votes on governance actions.
+   *
+   * Submits voting procedures to vote on governance proposals. Supports multiple
+   * voters voting on multiple proposals in a single transaction.
+   *
+   * For script-controlled voters (DRep, Constitutional Committee member, or stake pool
+   * with script credential), provide a redeemer to satisfy the vote purpose validator.
+   * The redeemer will be applied to all script voters in the voting procedures.
+   *
+   * Use VotingProcedures.singleVote() helper for simple cases or construct
+   * VotingProcedures directly for complex multi-voter scenarios.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * import * as VotingProcedures from "@evolution-sdk/VotingProcedures"
+   * import * as Vote from "@evolution-sdk/Vote"
+   * import * as Data from "@evolution-sdk/Data"
+   *
+   * // Simple single vote with helper
+   * await client.newTx()
+   *   .vote({
+   *     votingProcedures: VotingProcedures.singleVote(
+   *       new VotingProcedures.DRepVoter({ credential: myDRepCred }),
+   *       govActionId,
+   *       new VotingProcedures.VotingProcedure({
+   *         vote: Vote.yes(),
+   *         anchor: null
+   *       })
+   *     ),
+   *     redeemer: Data.to(new Constr(0, [])) // for script DRep
+   *   })
+   *   .attachScript({ script: voteScript })
+   *   .build()
+   *   .then(tx => tx.sign())
+   *   .then(tx => tx.submit())
+   *
+   * // Multiple votes from same voter
+   * await client.newTx()
+   *   .vote({
+   *     votingProcedures: VotingProcedures.multiVote(
+   *       new VotingProcedures.DRepVoter({ credential: myDRepCred }),
+   *       [
+   *         [govActionId1, new VotingProcedures.VotingProcedure({ vote: Vote.yes(), anchor: null })],
+   *         [govActionId2, new VotingProcedures.VotingProcedure({ vote: Vote.no(), anchor: null })]
+   *       ]
+   *     )
+   *   })
+   *   .build()
+   * ```
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly vote: (params: VoteParams) => this
+
+  /**
+   * Submit a governance action proposal.
+   *
+   * Submits a governance action proposal to the blockchain.
+   * The deposit (govActionDeposit) is automatically fetched from protocol parameters
+   * and will be refunded to the specified reward account when the proposal is finalized.
+   *
+   * Call .propose() multiple times to submit multiple proposals in one transaction.
+   * Consistent with .registerStake() and .registerDRep() - no manual deposit handling.
+   *
+   * The deposit amount is automatically deducted during transaction balancing.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * import * as GovernanceAction from "@evolution-sdk/GovernanceAction"
+   * import * as RewardAccount from "@evolution-sdk/RewardAccount"
+   *
+   * // Submit single proposal (deposit auto-fetched)
+   * await client.newTx()
+   *   .propose({
+   *     governanceAction: new GovernanceAction.InfoAction({}),
+   *     rewardAccount: myRewardAccount,
+   *     anchor: myAnchor // or null
+   *   })
+   *   .build()
+   *   .then(tx => tx.sign())
+   *   .then(tx => tx.submit())
+   *
+   * // Multiple proposals in one transaction
+   * await client.newTx()
+   *   .propose({
+   *     governanceAction: new GovernanceAction.InfoAction({}),
+   *     rewardAccount: myRewardAccount,
+   *     anchor: null
+   *   })
+   *   .propose({
+   *     governanceAction: new GovernanceAction.NoConfidenceAction({ govActionId: null }),
+   *     rewardAccount: myRewardAccount,
+   *     anchor: myOtherAnchor
+   *   })
+   *   .build()
+   *   .then(tx => tx.sign())
+   *   .then(tx => tx.submit())
+   * ```
+   *
+   * @since 2.0.0
+   * @category governance-methods
+   */
+  readonly propose: (params: ProposeParams) => this
+
+  /**
+   * Add a required signer to the transaction.
+   *
+   * Adds a key hash to the transaction's requiredSigners field. This is used to
+   * require specific key signatures even when those keys don't control inputs.
+   * Common use cases include:
+   * - Multi-sig schemes requiring explicit signature verification
+   * - Plutus scripts that check for specific signers in the transaction
+   * - Governance transactions requiring DRep or committee member signatures
+   *
+   * Duplicate key hashes are automatically deduplicated.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * import * as KeyHash from "@evolution-sdk/KeyHash"
+   * import * as Address from "@evolution-sdk/Address"
+   *
+   * // Add signer from address credential
+   * const address = Address.fromBech32("addr_test1...")
+   * const cred = address.paymentCredential
+   * if (cred._tag === "KeyHash") {
+   *   const tx = await builder
+   *     .addSigner({ keyHash: cred })
+   *     .build()
+   * }
+   * ```
+   *
+   * @since 2.0.0
+   * @category builder-methods
+   */
+  readonly addSigner: (params: AddSignerParams) => this
+
+  /**
+   * Attach metadata to the transaction.
+   *
+   * Metadata is stored in the auxiliary data section and identified by numeric labels
+   * following the CIP-10 standard. Common use cases include:
+   * - Transaction messages/comments (label 674, CIP-20)
+   * - NFT metadata (label 721, CIP-25)
+   * - Royalty information (label 777, CIP-27)
+   * - DApp-specific data
+   *
+   * Multiple metadata entries with different labels can be attached by calling this
+   * method multiple times. The same label cannot be used twice.
+   *
+   * Queues a deferred operation that will be executed when build() is called.
+   * Returns the same builder for method chaining.
+   *
+   * @example
+   * ```typescript
+   * import { fromEntries } from "@evolution-sdk/evolution/TransactionMetadatum"
+   *
+   * // Attach a simple message (CIP-20)
+   * const tx = await builder
+   *   .payToAddress({ address, assets: { lovelace: 2_000_000n } })
+   *   .attachMetadata({ label: 674n, metadata: "Hello, Cardano!" })
+   *   .build()
+   *
+   * // Attach NFT metadata (CIP-25)
+   * const nftMetadata = fromEntries([
+   *   ["name", "My NFT #42"],
+   *   ["image", "ipfs://Qm..."]
+   * ])
+   * const tx = await builder
+   *   .mintAssets({ assets: { [policyId + assetName]: 1n } })
+   *   .attachMetadata({ label: 721n, metadata: nftMetadata })
+   *   .build()
+   * ```
+   *
+   * @since 2.0.0
+   * @category metadata-methods
+   */
+  readonly attachMetadata: (params: AttachMetadataParams) => this
+
+  // ============================================================================
+  // Composition Methods
+  // ============================================================================
+
+  /**
+   * Compose this builder with another builder's accumulated operations.
+   *
+   * Merges all queued operations from another transaction builder into this one.
+   * The other builder's programs are captured at compose time and will be executed
+   * when build() is called on this builder.
+   *
+   * This enables modular transaction building where common patterns can be
+   * encapsulated in reusable builder fragments.
+   *
+   * **Important**: Composition is one-way - changes to the other builder after
+   * compose() is called will not affect this builder.
+   *
+   * @example
+   * ```typescript
+   * // Create reusable builder for common operations
+   * const mintBuilder = builder
+   *   .mintAssets({ policyId, assets: { tokenName: 1n }, redeemer })
+   *   .attachScript({ script: mintingPolicy })
+   *
+   * // Compose into a transaction that also pays to an address
+   * const tx = await builder
+   *   .payToAddress({ address, assets: { lovelace: 5_000_000n } })
+   *   .compose(mintBuilder)
+   *   .build()
+   *
+   * // Compose multiple builders
+   * const fullTx = await builder
+   *   .compose(mintBuilder)
+   *   .compose(metadataBuilder)
+   *   .compose(certBuilder)
+   *   .build()
+   * ```
+   *
+   * @param other - Another transaction builder whose operations will be merged
+   * @returns The same builder for method chaining
+   *
+   * @since 2.0.0
+   * @category composition-methods
+   */
+  readonly compose: (other: TransactionBuilder) => this
+
+  /**
+   * Get a snapshot of the accumulated programs.
+   *
+   * Returns a read-only copy of all queued operations that have been added
+   * to this builder. Useful for inspection, debugging, or advanced composition patterns.
+   *
+   * @returns Read-only array of accumulated program steps
+   *
+   * @since 2.0.0
+   * @category composition-methods
+   */
+  readonly getPrograms: () => ReadonlyArray<ProgramStep>
+
+  // ============================================================================
+  // Transaction Chaining Methods
+  // ============================================================================
+
+  /**
+   * Execute transaction build and return consumed/available UTxOs for chaining.
+   *
+   * Runs the full build pipeline (coin selection, fee calculation, evaluation) and returns
+   * which UTxOs were consumed and which remain available for subsequent transactions.
+   * Use this when building multiple dependent transactions in sequence.
+   *
+   * @returns Promise<ChainResult> with consumed and available UTxOs
+   *
+   * @example
+   * ```typescript
+   * // Build first transaction, get remaining UTxOs
+   * const tx1 = await builder
+   *   .payTo({ address, value: { lovelace: 5_000_000n } })
+   *   .build({ availableUtxos: walletUtxos })
+   *
+   * // Build second transaction using remaining UTxOs from chainResult
+   * const tx2 = await builder
+   *   .payTo({ address, value: { lovelace: 3_000_000n } })
+   *   .build({ availableUtxos: tx1.chainResult().available })
+   * ```
+   *
+   * @since 2.0.0
+   * @category chaining-methods
+   */
 }
 
 /**
@@ -1651,6 +2482,20 @@ export function makeTxBuilder(config: TxBuilderConfig) {
       return txBuilder // Return same instance for chaining
     },
 
+    sendAll: (params: SendAllParams) => {
+      // Create ProgramStep for deferred execution
+      const program = createSendAllProgram(params)
+      programs.push(program)
+      return txBuilder // Return same instance for chaining
+    },
+
+    mintAssets: (params: MintTokensParams) => {
+      // Create ProgramStep for deferred execution
+      const program = createMintAssetsProgram(params)
+      programs.push(program)
+      return txBuilder // Return same instance for chaining
+    },
+
     readFrom: (params: ReadFromParams) => {
       // Create ProgramStep for deferred execution
       const program = createReadFromProgram(params)
@@ -1658,16 +2503,120 @@ export function makeTxBuilder(config: TxBuilderConfig) {
       return txBuilder // Return same instance for chaining
     },
 
-    attachScript: (script: Script.Script) => {
+    attachScript: (params: { script: CoreScript.Script }) => {
       // Create ProgramStep for deferred execution
-      const program = attachScriptToState(script)
+      const program = attachScriptToState(params.script)
       programs.push(program)
       return txBuilder // Return same instance for chaining
     },
 
-    // ============================================================================
-    // Hybrid completion methods - Execute with fresh state
-    // ============================================================================
+    // Staking/Certificate methods
+    registerStake: (params: RegisterStakeParams) => {
+      const program = createRegisterStakeProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    deregisterStake: (params: DeregisterStakeParams) => {
+      const program = createDeregisterStakeProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    delegateTo: (params: DelegateToParams) => {
+      const program = createDelegateToProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    delegateToPool: (params: DelegateToPoolParams) => {
+      const program = createDelegateToPoolProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    delegateToDRep: (params: DelegateToDRepParams) => {
+      const program = createDelegateToDRepProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    delegateToPoolAndDRep: (params: DelegateToPoolAndDRepParams) => {
+      const program = createDelegateToPoolAndDRepProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    withdraw: (params: WithdrawParams) => {
+      const program = createWithdrawProgram(params, config)
+      programs.push(program)
+      return txBuilder
+    },
+    registerAndDelegateTo: (params: RegisterAndDelegateToParams) => {
+      const program = createRegisterAndDelegateToProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    registerDRep: (params: RegisterDRepParams) => {
+      const program = createRegisterDRepProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    updateDRep: (params: UpdateDRepParams) => {
+      const program = createUpdateDRepProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    deregisterDRep: (params: DeregisterDRepParams) => {
+      const program = createDeregisterDRepProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    authCommitteeHot: (params: AuthCommitteeHotParams) => {
+      const program = createAuthCommitteeHotProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    resignCommitteeCold: (params: ResignCommitteeColdParams) => {
+      const program = createResignCommitteeColdProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    registerPool: (params: RegisterPoolParams) => {
+      const program = createRegisterPoolProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    retirePool: (params: RetirePoolParams) => {
+      const program = createRetirePoolProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    setValidity: (params: ValidityParams) => {
+      programs.push(createSetValidityProgram(params))
+      return txBuilder
+    },
+    vote: (params: VoteParams) => {
+      const program = createVoteProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    propose: (params: ProposeParams) => {
+      const program = createProposeProgram(params)
+      programs.push(program)
+      return txBuilder
+    },
+    addSigner: (params: AddSignerParams) => {
+      programs.push(createAddSignerProgram(params))
+      return txBuilder
+    },
+    attachMetadata: (params: AttachMetadataParams) => {
+      programs.push(createAttachMetadataProgram(params))
+      return txBuilder
+    },
+    compose: (other: TransactionBuilder) => {
+      const otherPrograms = other.getPrograms()
+      if (otherPrograms.length > 0) {
+        programs.push(...otherPrograms)
+      }
+      return txBuilder
+    },
+
+    getPrograms: () => [...programs],
 
     buildEffect: (options?: BuildOptions) => {
       return makeBuild(config, programs, options)
@@ -1689,16 +2638,6 @@ export function makeTxBuilder(config: TxBuilderConfig) {
           : effect
       )
     },
-
-    // ============================================================================
-    // Transaction chaining methods
-    // ============================================================================
-
-    chainEffect: (options?: BuildOptions) => chainEffectCore(config, programs, options),
-
-    chain: (options?: BuildOptions) => runEffectPromise(chainEffectCore(config, programs, options)),
-
-    chainEither: (options?: BuildOptions) => runEffectPromise(chainEffectCore(config, programs, options).pipe(Effect.either)),
 
     // ============================================================================
     // Debug methods - Execute with fresh state, return partial transaction

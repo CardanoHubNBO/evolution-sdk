@@ -1,6 +1,6 @@
 ---
 title: sdk/builders/operations/Attach.ts
-nav_order: 139
+nav_order: 123
 parent: Modules
 ---
 
@@ -19,7 +19,7 @@ parent: Modules
 
 ## attachScriptToState
 
-Attaches a Plutus script to the transaction by storing it in the builder state.
+Attaches a script to the transaction by storing it in the builder state.
 The script is indexed by its hash for efficient lookup during transaction assembly.
 
 This is an internal helper used by the public attachScript() method.
@@ -28,9 +28,7 @@ Scripts must be attached before being referenced by transaction inputs or mintin
 **Signature**
 
 ```ts
-export declare const attachScriptToState: (
-  script: Script.Script
-) => Effect.Effect<void, TransactionBuilderError, TxContext>
+export declare const attachScriptToState: (script: ScriptCore.Script) => Effect.Effect<void, never, TxContext>
 ```
 
 Added in v2.0.0

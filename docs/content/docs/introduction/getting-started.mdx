@@ -27,7 +27,7 @@ npm install @evolution-sdk/evolution
 ### 2. Create a Wallet
 Instantiate a wallet using your seed phrase or private keys:
 ```ts twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Assets, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "preprod",
@@ -44,7 +44,7 @@ See [Creating Wallets](/docs/wallets) for all wallet types.
 ### 3. Attach a Provider
 Connect to the blockchain via a provider:
 ```ts twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Assets, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "preprod",
@@ -66,7 +66,7 @@ Learn more in [Clients](/docs/clients) and [Providers](/docs/clients/providers).
 ### 4. Build a Transaction
 Construct your first payment:
 ```ts twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Assets, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "preprod",
@@ -86,8 +86,8 @@ const client = createClient({
 const tx = await client
   .newTx()
   .payToAddress({ 
-    address: "addr_test1qzrf9g3ea6hdc5vfujgrpjc0c0xq3qqkz8zkpwh3s6nqzhgey8k3eq73kr0gcqd7cyy75s0qqx0qqx0qqx0qqx0qx7e8pq",
-    assets: { lovelace: 2000000n }
+    address: Address.fromBech32("addr_test1qzrf9g3ea6hdc5vfujgrpjc0c0xq3qqkz8zkpwh3s6nqzhgey8k3eq73kr0gcqd7cyy75s0qqx0qqx0qqx0qqx0qx7e8pq"),
+    assets: Assets.fromLovelace(2_000_000n)
   })
   .build();
 ```
@@ -97,7 +97,7 @@ Details in [Transactions](/docs/transactions).
 ### 5. Sign & Submit
 Sign with your wallet and send to the network:
 ```ts twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Assets, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "preprod",
@@ -115,8 +115,8 @@ const client = createClient({
 
 const tx = await client.newTx()
   .payToAddress({ 
-    address: "addr_test1qzrf9g3ea6hdc5vfujgrpjc0c0xq3qqkz8zkpwh3s6nqzhgey8k3eq73kr0gcqd7cyy75s0qqx0qqx0qqx0qqx0qx7e8pq",
-    assets: { lovelace: 2000000n }
+    address: Address.fromBech32("addr_test1qzrf9g3ea6hdc5vfujgrpjc0c0xq3qqkz8zkpwh3s6nqzhgey8k3eq73kr0gcqd7cyy75s0qqx0qqx0qqx0qqx0qx7e8pq"),
+    assets: Assets.fromLovelace(2_000_000n)
   })
   .build();
 

@@ -1,17 +1,29 @@
 import { FetchHttpClient } from "@effect/platform"
 import { Array as _Array, Effect, pipe, Schedule, Schema } from "effect"
 
-import type * as Address from "../../Address.js"
-import * as Assets from "../../Assets.js"
-import type * as Credential from "../../Credential.js"
+import * as CoreAddress from "../../../Address.js"
+import * as CoreAssets from "../../../Assets/index.js"
+import * as AssetsUnit from "../../../Assets/Unit.js"
+import * as Bytes from "../../../Bytes.js"
+import type * as Credential from "../../../Credential.js"
+import * as PlutusData from "../../../Data.js"
+import * as DatumHash from "../../../DatumHash.js"
+import type * as DatumOption from "../../../DatumOption.js"
+import * as InlineDatum from "../../../InlineDatum.js"
+import * as NativeScripts from "../../../NativeScripts.js"
+import * as PlutusV1 from "../../../PlutusV1.js"
+import * as PlutusV2 from "../../../PlutusV2.js"
+import * as PlutusV3 from "../../../PlutusV3.js"
+import * as PolicyId from "../../../PolicyId.js"
+import * as Redeemer from "../../../Redeemer.js"
+import type * as CoreRewardAddress from "../../../RewardAddress.js"
+import type * as CoreScript from "../../../Script.js"
+import * as Transaction from "../../../Transaction.js"
+import * as TransactionHash from "../../../TransactionHash.js"
+import type * as TransactionInput from "../../../TransactionInput.js"
+import * as CoreUTxO from "../../../UTxO.js"
 import type { EvalRedeemer } from "../../EvalRedeemer.js"
-import type * as OutRef from "../../OutRef.js"
-import type * as ProtocolParameters from "../../ProtocolParameters.js"
-import type * as RewardAddress from "../../RewardAddress.js"
-import * as Script from "../../Script.js"
-import * as Unit from "../../Unit.js"
-import type * as UTxO from "../../UTxO.js"
-import { ProviderError } from "../Provider.js"
+import * as Provider from "../Provider.js"
 import * as HttpUtils from "./HttpUtils.js"
 import * as Kupo from "./Kupo.js"
 import * as Ogmios from "./Ogmios.js"
@@ -19,7 +31,7 @@ import * as Ogmios from "./Ogmios.js"
 const TIMEOUT = 10_000
 
 // Internal utility functions (not exported)
-const toProtocolParameters = (result: Ogmios.ProtocolParameters): ProtocolParameters.ProtocolParameters => {
+const toProtocolParameters = (result: Ogmios.ProtocolParameters): Provider.ProtocolParameters => {
   return {
     minFeeA: result.minFeeCoefficient,
     minFeeB: result.minFeeConstant.ada.lovelace,
@@ -51,17 +63,24 @@ const toProtocolParameters = (result: Ogmios.ProtocolParameters): ProtocolParame
   }
 }
 
-const toAssets = (value: Kupo.UTxO["value"]): Assets.Assets => {
-  const tokens: Record<string, bigint> = {}
+const toAssets = (value: Kupo.UTxO["value"]): CoreAssets.Assets => {
+  let assets = CoreAssets.fromLovelace(BigInt(value.coins))
   for (const unit of Object.keys(value.assets)) {
-    tokens[unit.replace(".", "")] = BigInt(value.assets[unit])
+    const cleanUnit = unit.replace(".", "")
+    // Parse policyId (first 56 chars) and assetName (rest)
+    const policyIdHex = cleanUnit.slice(0, 56)
+    const assetNameHex = cleanUnit.slice(56)
+    assets = CoreAssets.addByHex(assets, policyIdHex, assetNameHex, BigInt(value.assets[unit]))
   }
-  return Assets.make(BigInt(value.coins), tokens)
+  return assets
 }
 
 const retrieveDatumEffect =
   (kupoUrl: string, kupoHeader?: Record<string, string>) =>
-  (datum_type: Kupo.UTxO["datum_type"], datum_hash: Kupo.UTxO["datum_hash"]) =>
+  (
+    datum_type: Kupo.UTxO["datum_type"],
+    datum_hash: Kupo.UTxO["datum_hash"]
+  ): Effect.Effect<DatumOption.DatumOption | undefined, Provider.ProviderError> =>
     Effect.gen(function* () {
       if (datum_type === "inline" && datum_hash) {
         const pattern = `${kupoUrl}/datums/${datum_hash}`
@@ -69,25 +88,26 @@ const retrieveDatumEffect =
         return yield* pipe(
           HttpUtils.get(pattern, schema, kupoHeader),
           Effect.flatMap(Effect.fromNullable),
-          Effect.map(
-            (result) =>
-              ({
-                type: "inlineDatum",
-                inline: result.datum
-              }) as const
-          ),
+          Effect.map((result) => {
+            // Parse the datum hex string to PlutusData
+            const data = PlutusData.fromCBORHex(result.datum)
+            return new InlineDatum.InlineDatum({ data })
+          }),
           Effect.retry(Schedule.compose(Schedule.exponential(50), Schedule.recurs(5))),
-          Effect.timeout(5_000)
+          Effect.timeout(5_000),
+          Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to retrieve datum" }))
         )
       } else if (datum_type === "hash" && datum_hash) {
-        return { type: "datumHash", hash: datum_hash } as const
+        const hashBytes = Bytes.fromHex(datum_hash)
+        return new DatumHash.DatumHash({ hash: hashBytes })
       }
 
       return undefined
     })
 
 const getScriptEffect =
-  (kupoUrl: string, kupoHeader?: Record<string, string>) => (script_hash: Kupo.UTxO["script_hash"]) =>
+  (kupoUrl: string, kupoHeader?: Record<string, string>) =>
+  (script_hash: Kupo.UTxO["script_hash"]): Effect.Effect<CoreScript.Script | undefined, Provider.ProviderError> =>
     Effect.gen(function* () {
       if (script_hash) {
         const pattern = `${kupoUrl}/scripts/${script_hash}`
@@ -97,36 +117,39 @@ const getScriptEffect =
           Effect.flatMap(Effect.fromNullable),
           Effect.retry(Schedule.compose(Schedule.exponential(50), Schedule.recurs(5))),
           Effect.timeout(5_000),
-          Effect.map(({ language, script }) => {
+          Effect.map(({ language, script }): CoreScript.Script => {
+            // Convert script hex to bytes - Kupo returns scripts already properly encoded
+            const scriptBytes = Bytes.fromHex(script)
+
+            // Create the proper Script type based on language
             switch (language) {
-              case "native":
-                return {
-                  type: "Native",
-                  script
-                } satisfies Script.Native
-              case "plutus:v1":
-                return {
-                  type: "PlutusV1",
-                  script: Script.applyDoubleCborEncoding(script)
-                } satisfies Script.PlutusV1
-              case "plutus:v2":
-                return {
-                  type: "PlutusV2",
-                  script: Script.applyDoubleCborEncoding(script)
-                } satisfies Script.PlutusV2
-              case "plutus:v3":
-                return {
-                  type: "PlutusV3",
-                  script: Script.applyDoubleCborEncoding(script)
-                } satisfies Script.PlutusV3
+              case "native": {
+                // Parse the native script from CBOR
+                return NativeScripts.fromCBORBytes(scriptBytes)
+              }
+              case "plutus:v1": {
+                // Kupo returns scripts in single CBOR-encoded format (59xxxx...)
+                // which is the correct format for PlutusV1/V2/V3 bytes field
+                return new PlutusV1.PlutusV1({ bytes: scriptBytes })
+              }
+              case "plutus:v2": {
+                return new PlutusV2.PlutusV2({ bytes: scriptBytes })
+              }
+              case "plutus:v3": {
+                return new PlutusV3.PlutusV3({ bytes: scriptBytes })
+              }
+              default:
+                throw new Error(`Unknown script language: ${language}`)
             }
-          })
+          }),
+          Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get script" }))
         )
       } else return undefined
     })
 
 const kupmiosUtxosToUtxos =
-  (kupoURL: string, kupoHeader?: Record<string, string>) => (utxos: ReadonlyArray<Kupo.UTxO>) => {
+  (kupoURL: string, kupoHeader?: Record<string, string>) =>
+  (utxos: ReadonlyArray<Kupo.UTxO>): Effect.Effect<Array<CoreUTxO.UTxO>, Provider.ProviderError> => {
     const getDatum = retrieveDatumEffect(kupoURL, kupoHeader)
     const getScript = getScriptEffect(kupoURL, kupoHeader)
     return Effect.forEach(
@@ -134,19 +157,21 @@ const kupmiosUtxosToUtxos =
       (utxo) => {
         return pipe(
           Effect.all([getDatum(utxo.datum_type, utxo.datum_hash), getScript(utxo.script_hash)]),
-          Effect.map(
-            ([datum, script]): UTxO.UTxO => ({
-              address: utxo.address,
-              txHash: utxo.transaction_id,
-              outputIndex: utxo.output_index,
+          Effect.map(([datumOption, scriptRef]): CoreUTxO.UTxO => {
+            const transactionId = TransactionHash.fromHex(utxo.transaction_id)
+            const address = CoreAddress.fromBech32(utxo.address)
+            return new CoreUTxO.UTxO({
+              transactionId,
+              index: BigInt(utxo.output_index),
+              address,
               assets: toAssets(utxo.value),
-              datumOption: datum,
-              scriptRef: script
+              datumOption,
+              scriptRef
             })
-          )
+          })
         )
       },
-      { concurrency: "unbounded" }
+      { concurrency: 10 }
     )
   }
 
@@ -166,17 +191,18 @@ export const getProtocolParametersEffect = Effect.fn("getProtocolParameters")(fu
   const { result } = yield* pipe(
     HttpUtils.postJson(ogmiosUrl, data, schema, headers?.ogmiosHeader),
     Effect.timeout(TIMEOUT),
-    Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get protocol parameters" })),
+    Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get protocol parameters" })),
     Effect.provide(FetchHttpClient.layer)
   )
   return toProtocolParameters(result)
 })
 
 export const getUtxosEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<string, string> }) =>
-  Effect.fn("getUtxos")(function* (addressOrCredential: Address.Address | Credential.Credential) {
+  Effect.fn("getUtxos")(function* (addressOrCredential: CoreAddress.Address | Credential.Credential) {
     let pattern: string
-    if (typeof addressOrCredential === "string") {
-      pattern = `${kupoUrl}/matches/${addressOrCredential}?unspent`
+    if (addressOrCredential instanceof CoreAddress.Address) {
+      const addressStr = CoreAddress.toBech32(addressOrCredential)
+      pattern = `${kupoUrl}/matches/${addressStr}?unspent`
     } else {
       pattern = `${kupoUrl}/matches/${addressOrCredential.hash}/*?unspent`
     }
@@ -187,16 +213,18 @@ export const getUtxosEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<
       HttpUtils.get(pattern, schema, headers?.kupoHeader),
       Effect.flatMap((u) => toUtxos(u)),
       Effect.timeout(TIMEOUT),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get UTxOs" })),
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get UTxOs" })),
       Effect.provide(FetchHttpClient.layer)
     )
     return utxos
   })
 
 export const getUtxoByUnitEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<string, string> }) =>
-  Effect.fn("getUtxoByUnit")(function* (unit: Unit.Unit) {
-    const { assetName, policyId } = Unit.fromUnit(unit)
-    const pattern = `${kupoUrl}/matches/${policyId}.${assetName ? `${assetName}` : "*"}?unspent`
+  Effect.fn("getUtxoByUnit")(function* (unit: string) {
+    const { assetName, policyId } = AssetsUnit.fromUnit(unit)
+    const policyIdHex = PolicyId.toHex(policyId)
+    const assetNameHex = assetName ? Bytes.toHex(assetName.bytes) : undefined
+    const pattern = `${kupoUrl}/matches/${policyIdHex}.${assetNameHex ? `${assetNameHex}` : "*"}?unspent`
 
     const toUtxos = kupmiosUtxosToUtxos(kupoUrl, headers?.kupoHeader)
 
@@ -205,13 +233,13 @@ export const getUtxoByUnitEffect = (kupoUrl: string, headers?: { kupoHeader?: Re
       HttpUtils.get(pattern, schema, headers?.kupoHeader),
       Effect.flatMap((u) => toUtxos(u)),
       Effect.timeout(TIMEOUT),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get UTxO by unit" })),
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get UTxO by unit" })),
       Effect.provide(FetchHttpClient.layer)
     )
 
     if (utxos.length > 1) {
       return yield* Effect.fail(
-        new ProviderError({
+        new Provider.ProviderError({
           cause: new Error("Unit needs to be an NFT or only held by one address."),
           message: "Multiple UTxOs found for unit"
         })
@@ -220,7 +248,7 @@ export const getUtxoByUnitEffect = (kupoUrl: string, headers?: { kupoHeader?: Re
 
     if (utxos.length === 0) {
       return yield* Effect.fail(
-        new ProviderError({
+        new Provider.ProviderError({
           cause: new Error("No UTxO found for unit"),
           message: "UTxO not found"
         })
@@ -231,8 +259,8 @@ export const getUtxoByUnitEffect = (kupoUrl: string, headers?: { kupoHeader?: Re
   })
 
 export const getUtxosByOutRefEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<string, string> }) =>
-  Effect.fn("getUtxosByOutRef")(function* (outRefs: ReadonlyArray<OutRef.OutRef>) {
-    const queryHashes: Array<string> = [...new Set(outRefs.map((outRef) => outRef.txHash))]
+  Effect.fn("getUtxosByOutRef")(function* (inputs: ReadonlyArray<TransactionInput.TransactionInput>) {
+    const queryHashes: Array<string> = [...new Set(inputs.map((input) => TransactionHash.toHex(input.transactionId)))]
     const mkPattern = (txHash: string) => `${kupoUrl}/matches/*@${txHash}?unspent`
     const schema = Schema.Array(Kupo.UTxOSchema)
     const toUtxos = kupmiosUtxosToUtxos(kupoUrl, headers?.kupoHeader)
@@ -241,25 +269,30 @@ export const getUtxosByOutRefEffect = (kupoUrl: string, headers?: { kupoHeader?:
         HttpUtils.get(mkPattern(txHash), schema, headers?.kupoHeader),
         Effect.flatMap((u) => toUtxos(u)),
         Effect.timeout(TIMEOUT),
-        Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get UTxOs by OutRef" }))
+        Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get UTxOs by OutRef" }))
       )
     )
-    const utxos: Array<Array<UTxO.UTxO>> = yield* pipe(program, Effect.provide(FetchHttpClient.layer))
+    const utxos: Array<Array<CoreUTxO.UTxO>> = yield* pipe(program, Effect.provide(FetchHttpClient.layer))
 
     return _Array
       .flatten(utxos)
       .filter((utxo) =>
-        outRefs.some((outRef) => utxo.txHash === outRef.txHash && utxo.outputIndex === outRef.outputIndex)
+        inputs.some(
+          (input) =>
+            TransactionHash.toHex(utxo.transactionId) === TransactionHash.toHex(input.transactionId) &&
+            Number(utxo.index) === Number(input.index)
+        )
       )
   })
 
 export const submitTxEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?: Record<string, string> }) =>
-  Effect.fn("submitTx")(function* (tx: string) {
+  Effect.fn("submitTx")(function* (tx: Transaction.Transaction) {
+    const txCborHex = Transaction.toCBORHex(tx)
     const data = {
       jsonrpc: "2.0",
       method: "submitTransaction",
       params: {
-        transaction: { cbor: tx }
+        transaction: { cbor: txCborHex }
       },
       id: null
     } as const
@@ -275,20 +308,39 @@ export const submitTxEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?: Rec
     const { result } = yield* pipe(
       HttpUtils.postJson(ogmiosUrl, data, schema, headers?.ogmiosHeader),
       Effect.timeout(TIMEOUT),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to submit transaction" })),
+      Effect.catchAll((cause) => {
+        // TODO: This is a workaround to extract meaningful error messages from Ogmios.
+        // Ogmios returns errors with a `description` field, but we don't have a proper
+        // error schema defined. The proper fix would be:
+        // 1. Define an OgmiosError schema that captures the actual error response shape
+        // 2. Use schema-validated error decoding instead of runtime duck-typing
+        // 3. Apply consistent error extraction across all provider methods
+        const errorMessage =
+          cause instanceof Error
+            ? cause.message
+            : typeof cause === "object" && cause !== null && "description" in cause
+              ? String((cause as { description: unknown }).description)
+              : "Failed to submit transaction"
+        return Effect.fail(new Provider.ProviderError({ cause, message: errorMessage }))
+      }),
       Effect.provide(FetchHttpClient.layer)
     )
 
-    // Return the transaction ID as a string
-    return result.transaction.id
+    // Parse and return the transaction hash
+    return Schema.decodeSync(TransactionHash.FromHex)(result.transaction.id)
   })
 
 export const getUtxosWithUnitEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<string, string> }) =>
-  Effect.fn("getUtxosWithUnit")(function* (addressOrCredential: Address.Address | Credential.Credential, unit: Unit.Unit) {
-    const isAddress = typeof addressOrCredential === "string"
-    const queryPredicate = isAddress ? addressOrCredential : addressOrCredential.hash
-    const { assetName, policyId } = Unit.fromUnit(unit)
-    const pattern = `${kupoUrl}/matches/${queryPredicate}${isAddress ? "" : "/*"}?unspent&policy_id=${policyId}${assetName ? `&asset_name=${assetName}` : ""}`
+  Effect.fn("getUtxosWithUnit")(function* (
+    addressOrCredential: CoreAddress.Address | Credential.Credential,
+    unit: string
+  ) {
+    const isAddress = addressOrCredential instanceof CoreAddress.Address
+    const queryPredicate = isAddress ? CoreAddress.toBech32(addressOrCredential) : addressOrCredential.hash
+    const { assetName, policyId } = AssetsUnit.fromUnit(unit)
+    const policyIdHex = PolicyId.toHex(policyId)
+    const assetNameHex = assetName ? Bytes.toHex(assetName.bytes) : undefined
+    const pattern = `${kupoUrl}/matches/${queryPredicate}${isAddress ? "" : "/*"}?unspent&policy_id=${policyIdHex}${assetNameHex ? `&asset_name=${assetNameHex}` : ""}`
 
     const schema = Schema.Array(Kupo.UTxOSchema)
     const toUtxos = kupmiosUtxosToUtxos(kupoUrl, headers?.kupoHeader)
@@ -296,20 +348,21 @@ export const getUtxosWithUnitEffect = (kupoUrl: string, headers?: { kupoHeader?:
       HttpUtils.get(pattern, schema, headers?.kupoHeader),
       Effect.flatMap((u) => toUtxos(u)),
       Effect.timeout(TIMEOUT),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get UTxOs with unit" })),
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get UTxOs with unit" })),
       Effect.provide(FetchHttpClient.layer)
     )
     return utxos
   })
 
 export const evaluateTxEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?: Record<string, string> }) =>
-  Effect.fn("evaluateTx")(function* (tx: string, additionalUTxOs?: Array<UTxO.UTxO>) {
+  Effect.fn("evaluateTx")(function* (tx: Transaction.Transaction, additionalUTxOs?: Array<CoreUTxO.UTxO>) {
+    const txCborHex = Transaction.toCBORHex(tx)
     // Prepare request data
     const data = {
       jsonrpc: "2.0",
       method: "evaluateTransaction",
       params: {
-        transaction: { cbor: tx },
+        transaction: { cbor: txCborHex },
         additionalUtxo: Ogmios.toOgmiosUTxOs(additionalUTxOs)
       },
       id: null
@@ -323,24 +376,34 @@ export const evaluateTxEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?: R
       HttpUtils.postJson(ogmiosUrl, data, schema, headers?.ogmiosHeader),
       Effect.provide(FetchHttpClient.layer),
       Effect.timeout(TIMEOUT),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to evaluate transaction" }))
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to evaluate transaction" }))
     )
 
-    const evalRedeemers: Array<EvalRedeemer> = (result as Array<any>).map((item: any) => ({
-      ex_units: {
-        mem: item.budget.memory,
-        steps: item.budget.cpu
-      },
-      redeemer_index: item.validator.index,
-      redeemer_tag: item.validator.purpose
-    }))
+    const evalRedeemers: Array<EvalRedeemer> = (result as Array<any>).map((item: any) => {
+      // Map Ogmios terminology to Core terminology
+      const purpose = item.validator.purpose as string
+      let tag: Redeemer.RedeemerTag
+      if (purpose === "publish") tag = "cert"
+      else if (purpose === "withdraw") tag = "reward"
+      else tag = purpose as Redeemer.RedeemerTag
+
+      return {
+        ex_units: new Redeemer.ExUnits({
+          mem: BigInt(item.budget.memory),
+          steps: BigInt(item.budget.cpu)
+        }),
+        redeemer_index: item.validator.index,
+        redeemer_tag: tag
+      }
+    })
 
     return evalRedeemers
   })
 
 export const awaitTxEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<string, string> }) =>
-  Effect.fn("awaitTx")(function* (txHash: string, checkInterval = 20000) {
-    const pattern = `${kupoUrl}/matches/*@${txHash}?unspent`
+  Effect.fn("awaitTx")(function* (txHash: TransactionHash.TransactionHash, checkInterval = 5000) {
+    const txHashHex = TransactionHash.toHex(txHash)
+    const pattern = `${kupoUrl}/matches/*@${txHashHex}?unspent`
     const schema = Schema.Array(Kupo.UTxOSchema).annotations({
       identifier: "Array<KupmiosSchema.KupoUTxO>"
     })
@@ -353,14 +416,14 @@ export const awaitTxEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<s
         until: (result) => result.length > 0
       }),
       Effect.timeout(160_000),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to await transaction" })),
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to await transaction" })),
       Effect.as(true)
     )
     return result
   })
 
 export const getDelegationEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?: Record<string, string> }) =>
-  Effect.fn("getDelegation")(function* (rewardAddress: RewardAddress.RewardAddress) {
+  Effect.fn("getDelegation")(function* (rewardAddress: CoreRewardAddress.RewardAddress) {
     const data = {
       jsonrpc: "2.0",
       method: "queryLedgerState/rewardAccountSummaries",
@@ -372,7 +435,7 @@ export const getDelegationEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?
       HttpUtils.postJson(ogmiosUrl, data, schema, headers?.ogmiosHeader),
       Effect.provide(FetchHttpClient.layer),
       Effect.timeout(TIMEOUT),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get delegation" }))
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get delegation" }))
     )
     const delegation = result ? (Object.values(result)[0] as any) : null
 
@@ -383,15 +446,16 @@ export const getDelegationEffect = (ogmiosUrl: string, headers?: { ogmiosHeader?
   })
 
 export const getDatumEffect = (kupoUrl: string, headers?: { kupoHeader?: Record<string, string> }) =>
-  Effect.fn("getDatum")(function* (datumHash: string) {
-    const pattern = `${kupoUrl}/datums/${datumHash}`
+  Effect.fn("getDatum")(function* (datumHash: DatumHash.DatumHash) {
+    const datumHashHex = Bytes.toHex(datumHash.hash)
+    const pattern = `${kupoUrl}/datums/${datumHashHex}`
     const schema = Kupo.DatumSchema
     const result = yield* pipe(
       HttpUtils.get(pattern, schema, headers?.kupoHeader),
       Effect.provide(FetchHttpClient.layer),
       Effect.timeout(TIMEOUT),
       Effect.flatMap(Effect.fromNullable),
-      Effect.catchAll((cause) => new ProviderError({ cause, message: "Failed to get datum" }))
+      Effect.catchAll((cause) => new Provider.ProviderError({ cause, message: "Failed to get datum" }))
     )
-    return result.datum
+    return Schema.decodeSync(PlutusData.FromCBORHex())(result.datum)
   })

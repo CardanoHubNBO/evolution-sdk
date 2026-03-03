@@ -1,6 +1,6 @@
 {
   "name": "@evolution-sdk/devnet",
-  "version": "1.0.0",
+  "version": "1.1.18",
   "description": "Local Cardano devnet for testing and development with Docker",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,13 +43,15 @@
     "typescript": "^5.9.2"
   },
   "dependencies": {
+    "@noble/hashes": "^1.8.0",
     "dockerode": "^4.0.7"
   },
   "peerDependencies": {
+    "@evolution-sdk/aiken-uplc": "workspace:*",
     "@evolution-sdk/evolution": "workspace:*",
+    "@evolution-sdk/scalus-uplc": "workspace:*",
     "@effect/platform": "^0.90.10",
     "@effect/platform-node": "^0.96.1",
-    "@noble/hashes": "^1.8.0",
     "effect": "^3.19.3"
   },
   "keywords": [

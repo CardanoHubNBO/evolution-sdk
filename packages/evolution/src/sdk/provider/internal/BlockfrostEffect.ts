@@ -3,17 +3,30 @@
  * Internal module implementing all provider operations using Effect pattern
  */
 
+import { HttpClientError } from "@effect/platform"
 import { Effect, Schedule, Schema } from "effect"
 
-import * as Bytes from "../../../core/Bytes.js"
-import type * as Address from "../../Address.js"
-import type * as Credential from "../../Credential.js"
-import type * as OutRef from "../../OutRef.js"
-import type * as RewardAddress from "../../RewardAddress.js"
-import type { UTxO } from "../../UTxO.js"
+import * as CoreAddress from "../../../Address.js"
+import * as Bytes from "../../../Bytes.js"
+import type * as Credential from "../../../Credential.js"
+import * as PlutusData from "../../../Data.js"
+import * as DatumHash from "../../../DatumHash.js"
+import type * as DatumOption from "../../../DatumOption.js"
+import * as InlineDatum from "../../../InlineDatum.js"
+import * as PlutusV1 from "../../../PlutusV1.js"
+import * as PlutusV2 from "../../../PlutusV2.js"
+import * as PlutusV3 from "../../../PlutusV3.js"
+import type * as RewardAddress from "../../../RewardAddress.js"
+import type * as Script from "../../../Script.js"
+import * as Transaction from "../../../Transaction.js"
+import * as TransactionHash from "../../../TransactionHash.js"
+import type * as TransactionInput from "../../../TransactionInput.js"
+import * as CoreUTxO from "../../../UTxO.js"
+import type * as Provider from "../Provider.js"
 import { ProviderError } from "../Provider.js"
 import * as Blockfrost from "./Blockfrost.js"
 import * as HttpUtils from "./HttpUtils.js"
+import * as Ogmios from "./Ogmios.js"
 
 // ============================================================================
 // Rate Limiting Configuration
@@ -33,7 +46,7 @@ const withRateLimit = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A
  * Create Blockfrost API headers with project ID
  */
 const createHeaders = (projectId?: string) => ({
-  ...(projectId ? { "project_id": projectId } : {}),
+  ...(projectId ? { project_id: projectId } : {}),
   "Content-Type": "application/json"
 })
 
@@ -47,13 +60,111 @@ const wrapError = (operation: string) => (error: unknown) =>
   })
 
 /**
+ * Check if an error is a 404 Not Found response
+ */
+const is404Error = (error: unknown): boolean => {
+  if (error instanceof HttpClientError.ResponseError) {
+    return error.response.status === 404
+  }
+  return false
+}
+
+/**
  * Convert address or credential to appropriate Blockfrost endpoint path
  */
-const getAddressPath = (addressOrCredential: Address.Address | Credential.Credential): string => {
-  // For now, assume it's an address string
-  // In a full implementation, you'd need to handle credential conversion
-  return typeof addressOrCredential === "string" ? addressOrCredential : addressOrCredential.toString()
+const getAddressPath = (addressOrCredential: CoreAddress.Address | Credential.Credential): string => {
+  // For Core Address, convert to bech32 string
+  if (addressOrCredential instanceof CoreAddress.Address) {
+    return CoreAddress.toBech32(addressOrCredential)
+  }
+  // For Credential, convert to string representation
+  return addressOrCredential.toString()
 }
+
+/**
+ * Blockfrost script info response schema
+ */
+const BlockfrostScriptInfo = Schema.Struct({
+  script_hash: Schema.String,
+  type: Schema.String,
+  serialised_size: Schema.optional(Schema.Number)
+})
+
+/**
+ * Blockfrost script CBOR response schema
+ */
+const BlockfrostScriptCbor = Schema.Struct({
+  cbor: Schema.String
+})
+
+/**
+ * Fetch script by hash and return as Script type
+ */
+const getScriptByHash =
+  (baseUrl: string, projectId?: string) =>
+  (scriptHash: string): Effect.Effect<Script.Script, ProviderError> => {
+    // First get script info to determine type
+    return withRateLimit(
+      HttpUtils.get(`${baseUrl}/scripts/${scriptHash}`, BlockfrostScriptInfo, createHeaders(projectId))
+    ).pipe(
+      Effect.mapError(wrapError("getScriptByHash")),
+      Effect.flatMap((info) => {
+        // For native scripts, we could return NativeScript but for now focus on Plutus
+        if (info.type === "timelock" || info.type === "native") {
+          return Effect.fail(
+            new ProviderError({
+              message: `Native scripts not yet supported: ${scriptHash}`,
+              cause: "Native script"
+            })
+          )
+        }
+        // Fetch CBOR for Plutus scripts
+        return withRateLimit(
+          HttpUtils.get(`${baseUrl}/scripts/${scriptHash}/cbor`, BlockfrostScriptCbor, createHeaders(projectId))
+        ).pipe(
+          Effect.mapError(wrapError("getScriptByHash")),
+          Effect.map((cbor) => {
+            const scriptBytes = Bytes.fromHex(cbor.cbor)
+            switch (info.type) {
+              case "plutusV1":
+                return new PlutusV1.PlutusV1({ bytes: scriptBytes })
+              case "plutusV2":
+                return new PlutusV2.PlutusV2({ bytes: scriptBytes })
+              case "plutusV3":
+                return new PlutusV3.PlutusV3({ bytes: scriptBytes })
+              default:
+                throw new Error(`Unknown script type: ${info.type}`)
+            }
+          })
+        )
+      })
+    )
+  }
+
+/**
+ * Blockfrost datum CBOR response schema
+ */
+const BlockfrostDatumCbor = Schema.Struct({
+  cbor: Schema.String
+})
+
+/**
+ * Fetch datum by hash and return as DatumOption.
+ * Since we've resolved the actual datum data, we return InlineDatum.
+ */
+const getDatumByHash =
+  (baseUrl: string, projectId?: string) =>
+  (datumHash: string): Effect.Effect<DatumOption.DatumOption, ProviderError> => {
+    return withRateLimit(
+      HttpUtils.get(`${baseUrl}/scripts/datum/${datumHash}/cbor`, BlockfrostDatumCbor, createHeaders(projectId))
+    ).pipe(
+      Effect.map((datum) => {
+        const data = PlutusData.fromCBORHex(datum.cbor)
+        return new InlineDatum.InlineDatum({ data })
+      }),
+      Effect.mapError(wrapError("getDatumByHash"))
+    )
+  }
 
 // ============================================================================
 // Blockfrost Effect Functions (Curry Pattern)
@@ -69,159 +180,398 @@ export const getProtocolParameters = (baseUrl: string, projectId?: string) =>
       `${baseUrl}/epochs/latest/parameters`,
       Blockfrost.BlockfrostProtocolParameters,
       createHeaders(projectId)
-    ).pipe(
-      Effect.map(Blockfrost.transformProtocolParameters),
-      Effect.mapError(wrapError("getProtocolParameters"))
-    )
+    ).pipe(Effect.map(Blockfrost.transformProtocolParameters), Effect.mapError(wrapError("getProtocolParameters")))
   )
 
 /**
- * Get UTxOs for an address or credential
+ * Get UTxOs for an address or credential with pagination support
+ * Fetches reference scripts and resolves datum hashes for complete UTxO data
  * Returns: (baseUrl, projectId?) => (addressOrCredential) => Effect<UTxO[], ProviderError>
  */
-export const getUtxos = (baseUrl: string, projectId?: string) => 
-  (addressOrCredential: Address.Address | Credential.Credential) => {
+export const getUtxos =
+  (baseUrl: string, projectId?: string) => (addressOrCredential: CoreAddress.Address | Credential.Credential) => {
     const addressPath = getAddressPath(addressOrCredential)
-    
-    return withRateLimit(
-      HttpUtils.get(
-        `${baseUrl}/addresses/${addressPath}/utxos`,
-        Schema.Array(Blockfrost.BlockfrostUTxO),
-        createHeaders(projectId)
-      ).pipe(
-        Effect.map((utxos) => 
-          utxos.map((utxo) => Blockfrost.transformUTxO(utxo, addressPath))
-        ),
-        Effect.mapError(wrapError("getUtxos"))
+    const fetchScript = getScriptByHash(baseUrl, projectId)
+    const fetchDatum = getDatumByHash(baseUrl, projectId)
+
+    // Fetch all pages of UTxOs
+    const fetchPage = (page: number): Effect.Effect<ReadonlyArray<Blockfrost.BlockfrostUTxO>, unknown> =>
+      withRateLimit(
+        HttpUtils.get(
+          `${baseUrl}/addresses/${addressPath}/utxos?page=${page}&count=100`,
+          Schema.Array(Blockfrost.BlockfrostUTxO),
+          createHeaders(projectId)
+        )
       )
+
+    const fetchAllPages = Effect.gen(function* () {
+      const allUtxos: Array<Blockfrost.BlockfrostUTxO> = []
+      let page = 1
+      let hasMore = true
+
+      while (hasMore) {
+        const pageResult = yield* fetchPage(page).pipe(
+          // Handle 404 as empty array (no UTxOs at address)
+          Effect.catchIf(is404Error, () => Effect.succeed([] as ReadonlyArray<Blockfrost.BlockfrostUTxO>))
+        )
+
+        allUtxos.push(...pageResult)
+
+        // If we got less than 100 results, we've reached the end
+        if (pageResult.length < 100) {
+          hasMore = false
+        } else {
+          page++
+        }
+      }
+
+      return allUtxos
+    })
+
+    // Transform UTxOs with full script and datum resolution
+    const transformWithResolution = (utxo: Blockfrost.BlockfrostUTxO) => {
+      const transactionId = TransactionHash.fromHex(utxo.tx_hash)
+      const address = CoreAddress.fromBech32(utxo.address)
+
+      const scriptEffect = utxo.reference_script_hash
+        ? fetchScript(utxo.reference_script_hash).pipe(
+            Effect.map((s) => s as Script.Script | undefined),
+            Effect.catchAll(() => Effect.succeed(undefined))
+          )
+        : Effect.succeed(undefined)
+
+      const dataHash = utxo.data_hash
+      const datumEffect = utxo.inline_datum
+        ? Effect.succeed(
+            new InlineDatum.InlineDatum({
+              data: PlutusData.fromCBORHex(utxo.inline_datum)
+            })
+          )
+        : dataHash
+          ? fetchDatum(dataHash).pipe(Effect.catchAll(() => Effect.succeed(DatumHash.fromHex(dataHash))))
+          : Effect.succeed(undefined)
+
+      return Effect.all([scriptEffect, datumEffect]).pipe(
+        Effect.map(([scriptRef, datumOption]) => {
+          const assets = Blockfrost.transformAmounts(utxo.amount)
+          return new CoreUTxO.UTxO({
+            transactionId,
+            index: BigInt(utxo.output_index),
+            address,
+            assets,
+            scriptRef,
+            datumOption
+          })
+        })
+      )
+    }
+
+    return fetchAllPages.pipe(
+      Effect.flatMap((utxos) => Effect.forEach(utxos, transformWithResolution, { concurrency: 10 })),
+      Effect.mapError(wrapError("getUtxos"))
     )
   }
 
 /**
- * Get UTxOs with a specific unit (asset)
+ * Get UTxOs with a specific unit (asset) with pagination support
+ * Fetches reference scripts and resolves datum hashes for complete UTxO data
  * Returns: (baseUrl, projectId?) => (addressOrCredential, unit) => Effect<UTxO[], ProviderError>
  */
-export const getUtxosWithUnit = (baseUrl: string, projectId?: string) =>
-  (addressOrCredential: Address.Address | Credential.Credential, unit: string) => {
+export const getUtxosWithUnit =
+  (baseUrl: string, projectId?: string) =>
+  (addressOrCredential: CoreAddress.Address | Credential.Credential, unit: string) => {
     const addressPath = getAddressPath(addressOrCredential)
-    
-    return withRateLimit(
-      HttpUtils.get(
-        `${baseUrl}/addresses/${addressPath}/utxos/${unit}`,
-        Schema.Array(Blockfrost.BlockfrostUTxO),
-        createHeaders(projectId)
-      ).pipe(
-        Effect.map((utxos) => 
-          utxos.map((utxo) => Blockfrost.transformUTxO(utxo, addressPath))
-        ),
-        Effect.mapError(wrapError("getUtxosWithUnit"))
+    const fetchScript = getScriptByHash(baseUrl, projectId)
+    const fetchDatum = getDatumByHash(baseUrl, projectId)
+
+    // Fetch all pages of UTxOs
+    const fetchPage = (page: number): Effect.Effect<ReadonlyArray<Blockfrost.BlockfrostUTxO>, unknown> =>
+      withRateLimit(
+        HttpUtils.get(
+          `${baseUrl}/addresses/${addressPath}/utxos/${unit}?page=${page}&count=100`,
+          Schema.Array(Blockfrost.BlockfrostUTxO),
+          createHeaders(projectId)
+        )
       )
+
+    const fetchAllPages = Effect.gen(function* () {
+      const allUtxos: Array<Blockfrost.BlockfrostUTxO> = []
+      let page = 1
+      let hasMore = true
+
+      while (hasMore) {
+        const pageResult = yield* fetchPage(page).pipe(
+          // Handle 404 as empty array (no UTxOs with this unit at address)
+          Effect.catchIf(is404Error, () => Effect.succeed([] as ReadonlyArray<Blockfrost.BlockfrostUTxO>))
+        )
+
+        allUtxos.push(...pageResult)
+
+        // If we got less than 100 results, we've reached the end
+        if (pageResult.length < 100) {
+          hasMore = false
+        } else {
+          page++
+        }
+      }
+
+      return allUtxos
+    })
+
+    // Transform UTxOs with full script and datum resolution
+    const transformWithResolution = (utxo: Blockfrost.BlockfrostUTxO) => {
+      const scriptEffect = utxo.reference_script_hash
+        ? fetchScript(utxo.reference_script_hash).pipe(
+            Effect.map((s) => s as Script.Script | undefined),
+            Effect.catchAll(() => Effect.succeed(undefined))
+          )
+        : Effect.succeed(undefined)
+
+      const dataHash = utxo.data_hash
+      const datumEffect = utxo.inline_datum
+        ? Effect.succeed(
+            new InlineDatum.InlineDatum({
+              data: PlutusData.fromCBORHex(utxo.inline_datum)
+            })
+          )
+        : dataHash
+          ? fetchDatum(dataHash).pipe(Effect.catchAll(() => Effect.succeed(DatumHash.fromHex(dataHash))))
+          : Effect.succeed(undefined)
+
+      return Effect.all([scriptEffect, datumEffect]).pipe(
+        Effect.map(([scriptRef, datumOption]) => {
+          const assets = Blockfrost.transformAmounts(utxo.amount)
+          const address = CoreAddress.fromBech32(addressPath)
+          const transactionId = TransactionHash.fromHex(utxo.tx_hash)
+
+          return new CoreUTxO.UTxO({
+            transactionId,
+            index: BigInt(utxo.output_index),
+            address,
+            assets,
+            scriptRef,
+            datumOption
+          })
+        })
+      )
+    }
+
+    return fetchAllPages.pipe(
+      Effect.flatMap((utxos) => Effect.forEach(utxos, transformWithResolution, { concurrency: 10 })),
+      Effect.mapError(wrapError("getUtxosWithUnit"))
     )
   }
 
 /**
  * Get UTxO by unit (first occurrence)
+ * Fetches reference script and resolves datum for complete UTxO data
  * Returns: (baseUrl, projectId?) => (unit) => Effect<UTxO, ProviderError>
  */
-export const getUtxoByUnit = (baseUrl: string, projectId?: string) =>
-  (unit: string) =>
-    withRateLimit(
-      HttpUtils.get(
-        `${baseUrl}/assets/${unit}/addresses`,
-        Schema.Array(Blockfrost.BlockfrostUTxO),
-        createHeaders(projectId)
+export const getUtxoByUnit = (baseUrl: string, projectId?: string) => (unit: string) => {
+  const fetchScript = getScriptByHash(baseUrl, projectId)
+  const fetchDatum = getDatumByHash(baseUrl, projectId)
+
+  // First, get addresses holding this unit
+  return withRateLimit(
+    HttpUtils.get(
+      `${baseUrl}/assets/${unit}/addresses`,
+      Schema.Array(Blockfrost.BlockfrostAssetAddress),
+      createHeaders(projectId)
+    )
+  ).pipe(
+    Effect.flatMap((addresses) => {
+      if (addresses.length === 0) {
+        return Effect.fail(
+          new ProviderError({
+            message: `No address found holding unit ${unit}`,
+            cause: "No UTxO found"
+          })
+        )
+      }
+      // Get UTxOs from the first address holding the unit
+      const address = addresses[0].address
+      return withRateLimit(
+        HttpUtils.get(
+          `${baseUrl}/addresses/${address}/utxos/${unit}`,
+          Schema.Array(Blockfrost.BlockfrostUTxO),
+          createHeaders(projectId)
+        )
       ).pipe(
         Effect.flatMap((utxos) => {
           if (utxos.length === 0) {
-            return Effect.fail(new ProviderError({
-              message: `No UTxO found for unit ${unit}`,
-              cause: "No UTxO found"
-            }))
+            return Effect.fail(
+              new ProviderError({
+                message: `No UTxO found for unit ${unit}`,
+                cause: "No UTxO found"
+              })
+            )
           }
-          // Use the first address for the UTxO transformation
-          const firstUtxo = utxos[0]
-          return Effect.succeed(Blockfrost.transformUTxO(firstUtxo, "unknown"))
+
+          const utxo = utxos[0]
+
+          // Fetch script and datum if present
+          const scriptEffect = utxo.reference_script_hash
+            ? fetchScript(utxo.reference_script_hash).pipe(
+                Effect.map((s) => s as Script.Script | undefined),
+                Effect.catchAll(() => Effect.succeed(undefined))
+              )
+            : Effect.succeed(undefined)
+
+          const dataHash = utxo.data_hash
+          const datumEffect = utxo.inline_datum
+            ? Effect.succeed(
+                new InlineDatum.InlineDatum({
+                  data: PlutusData.fromCBORHex(utxo.inline_datum)
+                })
+              )
+            : dataHash
+              ? fetchDatum(dataHash).pipe(Effect.catchAll(() => Effect.succeed(DatumHash.fromHex(dataHash))))
+              : Effect.succeed(undefined)
+
+          return Effect.all([scriptEffect, datumEffect]).pipe(
+            Effect.map(([scriptRef, datumOption]) => {
+              const assets = Blockfrost.transformAmounts(utxo.amount)
+              const coreAddress = CoreAddress.fromBech32(address)
+              const transactionId = TransactionHash.fromHex(utxo.tx_hash)
+
+              return new CoreUTxO.UTxO({
+                transactionId,
+                index: BigInt(utxo.output_index),
+                address: coreAddress,
+                assets,
+                scriptRef,
+                datumOption
+              })
+            })
+          )
+        })
+      )
+    }),
+    Effect.mapError(wrapError("getUtxoByUnit"))
+  )
+}
+
+/**
+ * Get UTxOs by transaction inputs (output references)
+ * Returns: (baseUrl, projectId?) => (inputs) => Effect<UTxO[], ProviderError>
+ */
+export const getUtxosByOutRef =
+  (baseUrl: string, projectId?: string) => (inputs: ReadonlyArray<TransactionInput.TransactionInput>) => {
+    const fetchScript = getScriptByHash(baseUrl, projectId)
+    const fetchDatum = getDatumByHash(baseUrl, projectId)
+
+    // Blockfrost doesn't have a bulk endpoint, so we need to make individual calls
+    const effects = inputs.map((input) =>
+      withRateLimit(
+        HttpUtils.get(
+          `${baseUrl}/txs/${TransactionHash.toHex(input.transactionId)}/utxos`,
+          Blockfrost.BlockfrostTxUtxos,
+          createHeaders(projectId)
+        )
+      ).pipe(
+        Effect.flatMap((txUtxos) => {
+          const matchingOutputs = txUtxos.outputs.filter((output) => output.output_index === Number(input.index))
+
+          // For each output, fetch script and datum if needed
+          return Effect.forEach(
+            matchingOutputs,
+            (output) => {
+              const scriptEffect = output.reference_script_hash
+                ? fetchScript(output.reference_script_hash).pipe(
+                    Effect.map((s) => s as Script.Script | undefined),
+                    Effect.catchAll(() => Effect.succeed(undefined))
+                  )
+                : Effect.succeed(undefined)
+
+              const dataHash = output.data_hash
+              const datumEffect = output.inline_datum
+                ? Effect.succeed(
+                    new InlineDatum.InlineDatum({
+                      data: PlutusData.fromCBORHex(output.inline_datum)
+                    })
+                  )
+                : dataHash
+                  ? fetchDatum(dataHash).pipe(Effect.catchAll(() => Effect.succeed(DatumHash.fromHex(dataHash))))
+                  : Effect.succeed(undefined)
+
+              return Effect.all([scriptEffect, datumEffect]).pipe(
+                Effect.map(([scriptRef, datumOption]) => {
+                  const assets = Blockfrost.transformAmounts(output.amount)
+                  const address = CoreAddress.fromBech32(output.address)
+                  const transactionId = TransactionHash.fromHex(txUtxos.hash)
+
+                  return new CoreUTxO.UTxO({
+                    transactionId,
+                    index: BigInt(output.output_index),
+                    address,
+                    assets,
+                    scriptRef,
+                    datumOption
+                  })
+                })
+              )
+            },
+            { concurrency: 10 }
+          )
         }),
-        Effect.mapError(wrapError("getUtxoByUnit"))
+        Effect.mapError(wrapError("getUtxosByOutRef"))
       )
     )
 
-/**
- * Get UTxOs by output references
- * Returns: (baseUrl, projectId?) => (outRefs) => Effect<UTxO[], ProviderError>
- */
-export const getUtxosByOutRef = (baseUrl: string, projectId?: string) =>
-  (outRefs: ReadonlyArray<OutRef.OutRef>) => {
-    // Blockfrost doesn't have a bulk endpoint, so we need to make individual calls
-    const effects = outRefs.map((outRef) =>
-      withRateLimit(
-        HttpUtils.get(
-          `${baseUrl}/txs/${outRef.txHash}/utxos`,
-          Schema.Array(Blockfrost.BlockfrostUTxO),
-          createHeaders(projectId)
-        ).pipe(
-          Effect.map((utxos) => 
-            utxos
-              .filter((utxo) => utxo.output_index === outRef.outputIndex)
-              .map((utxo) => Blockfrost.transformUTxO(utxo, "unknown"))
-          ),
-          Effect.mapError(wrapError("getUtxosByOutRef"))
-        )
-      )
-    )
-    
-    return Effect.all(effects).pipe(
-      Effect.map((arrays) => arrays.flat())
-    )
+    return Effect.all(effects).pipe(Effect.map((arrays) => arrays.flat()))
   }
 
 /**
  * Get delegation information for a reward address
  * Returns: (baseUrl, projectId?) => (rewardAddress) => Effect<Delegation, ProviderError>
  */
-export const getDelegation = (baseUrl: string, projectId?: string) =>
-  (rewardAddress: RewardAddress.RewardAddress) => {
-    // Assume RewardAddress has a string representation
-    const rewardAddressStr = String(rewardAddress)
-    
-    return withRateLimit(
-      HttpUtils.get(
-        `${baseUrl}/accounts/${rewardAddressStr}`,
-        Blockfrost.BlockfrostDelegation,
-        createHeaders(projectId)
-      ).pipe(
-        Effect.map(Blockfrost.transformDelegation),
-        Effect.mapError(wrapError("getDelegation"))
-      )
-    )
-  }
+export const getDelegation = (baseUrl: string, projectId?: string) => (rewardAddress: RewardAddress.RewardAddress) => {
+  // RewardAddress is a branded string, use it directly
+  return withRateLimit(
+    HttpUtils.get(`${baseUrl}/accounts/${rewardAddress}`, Blockfrost.BlockfrostDelegation, createHeaders(projectId))
+  ).pipe(
+    Effect.map(Blockfrost.transformDelegation),
+    // Handle 404 - account not registered/never staked
+    Effect.catchIf(is404Error, () => Effect.succeed({ poolId: null, rewards: 0n } as Provider.Delegation)),
+    Effect.mapError(wrapError("getDelegation"))
+  )
+}
 
 /**
  * Get datum by hash
- * Returns: (baseUrl, projectId?) => (datumHash) => Effect<string, ProviderError>
+ * Returns: (baseUrl, projectId?) => (datumHash) => Effect<PlutusData, ProviderError>
  */
-export const getDatum = (baseUrl: string, projectId?: string) =>
-  (datumHash: string) =>
-    withRateLimit(
-      HttpUtils.get(
-        `${baseUrl}/scripts/datum/${datumHash}`,
-        Blockfrost.BlockfrostDatum,
-        createHeaders(projectId)
-      ).pipe(
-        Effect.map((datum) => datum.cbor),
-        Effect.mapError(wrapError("getDatum"))
-      )
+export const getDatum = (baseUrl: string, projectId?: string) => (datumHash: DatumHash.DatumHash) => {
+  const datumHashHex = Bytes.toHex(datumHash.hash)
+  return withRateLimit(
+    HttpUtils.get(
+      `${baseUrl}/scripts/datum/${datumHashHex}`,
+      Blockfrost.BlockfrostDatum,
+      createHeaders(projectId)
+    ).pipe(
+      Effect.flatMap((datum) => {
+        // Parse CBOR hex to PlutusData
+        return Effect.try({
+          try: () => Schema.decodeSync(PlutusData.FromCBORHex())(datum.cbor),
+          catch: (error) => new ProviderError({ message: "Failed to parse datum CBOR", cause: error })
+        })
+      }),
+      Effect.mapError(wrapError("getDatum"))
     )
+  )
+}
 
 /**
  * Await transaction confirmation
  * Returns: (baseUrl, projectId?) => (txHash, checkInterval?) => Effect<boolean, ProviderError>
  */
-export const awaitTx = (baseUrl: string, projectId?: string) =>
-  (txHash: string, checkInterval: number = 5000) => {
+export const awaitTx =
+  (baseUrl: string, projectId?: string) =>
+  (txHash: TransactionHash.TransactionHash, checkInterval: number = 5000) => {
+    const txHashHex = TransactionHash.toHex(txHash)
     const checkTx = withRateLimit(
       HttpUtils.get(
-        `${baseUrl}/txs/${txHash}`,
+        `${baseUrl}/txs/${txHashHex}`,
         Schema.Struct({ hash: Schema.String }),
         createHeaders(projectId)
       ).pipe(
@@ -242,112 +592,81 @@ export const awaitTx = (baseUrl: string, projectId?: string) =>
 
 /**
  * Submit transaction
- * Returns: (baseUrl, projectId?) => (cbor) => Effect<string, ProviderError>
+ * Returns: (baseUrl, projectId?) => (tx) => Effect<TransactionHash, ProviderError>
  */
-export const submitTx = (baseUrl: string, projectId?: string) =>
-  (cbor: string) => {
-    // Convert CBOR hex string to Uint8Array for submission
-    const cborBytes = Bytes.fromHex(cbor)
-    
-    // Create headers without Content-Type (will be set by postUint8Array)
-    const headers = projectId ? { "project_id": projectId } : undefined
-    
-    return withRateLimit(
-      HttpUtils.postUint8Array(
-        `${baseUrl}/tx/submit`,
-        cborBytes,
-        Blockfrost.BlockfrostSubmitResponse,
-        headers
-      ).pipe(
-        Effect.mapError(wrapError("submitTx"))
-      )
+export const submitTx = (baseUrl: string, projectId?: string) => (tx: Transaction.Transaction) => {
+  // Convert Transaction to CBOR bytes for submission
+  const cborBytes = Transaction.toCBORBytes(tx)
+
+  // Create headers without Content-Type (will be set by postUint8Array)
+  const headers = projectId ? { project_id: projectId } : undefined
+
+  return withRateLimit(
+    HttpUtils.postUint8Array(`${baseUrl}/tx/submit`, cborBytes, Blockfrost.BlockfrostSubmitResponse, headers).pipe(
+      Effect.flatMap((txHashHex) => {
+        // Parse transaction hash from hex string
+        return Effect.try({
+          try: () => Schema.decodeSync(TransactionHash.FromHex)(txHashHex),
+          catch: (error) => new ProviderError({ message: "Failed to parse transaction hash", cause: error })
+        })
+      }),
+      Effect.mapError(wrapError("submitTx"))
     )
-  }
+  )
+}
 
 /**
  * Evaluate transaction
  * Returns: (baseUrl, projectId?) => (tx, additionalUTxOs?) => Effect<EvalRedeemer[], ProviderError>
  */
-export const evaluateTx = (baseUrl: string, projectId?: string) =>
-  (tx: string, additionalUTxOs?: Array<UTxO>) => {
-    
-    // If additional UTxOs provided, use the /utils/txs/evaluate/utxos endpoint with JSON payload
-    if (additionalUTxOs && additionalUTxOs.length > 0) {
-      // Create headers with application/json content-type
-      const headers = {
-        ...(projectId ? { "project_id": projectId } : {}),
-        "Content-Type": "application/json"
-      }
-      
-      // Format additional UTxOs as Ogmios format: [[TxIn, TxOut], ...]
-      // See: https://ogmios.dev/mini-protocols/local-tx-submission/#additional-utxo-set
-      const additionalUtxoSet = additionalUTxOs.map(utxo => {
-        // TxIn format: { txId: string, index: number }
-        const txIn = {
-          txId: utxo.txHash,
-          index: utxo.outputIndex
-        }
-        
-        // TxOut format: { address: string, value: {...}, datum?: ..., script?: ... }
-        const txOut: Record<string, unknown> = {
-          address: utxo.address,
-          value: {
-            ada: { lovelace: Number(utxo.assets.lovelace) },
-            // Add other assets if present
-            ...(Object.keys(utxo.assets).length > 1 ? {
-              // Format multi-assets as Ogmios expects
-            } : {})
-          }
-        }
-        
-        // Add datum if present
-        if (utxo.datumOption) {
-          if (utxo.datumOption.type === "inlineDatum") {
-            txOut.datum = utxo.datumOption.inline
-          } else if (utxo.datumOption.type === "datumHash") {
-            txOut.datumHash = utxo.datumOption.hash
-          }
-        }
-        
-        return [txIn, txOut]
-      })
-      
-      const payload = {
-        cbor: tx, // Transaction CBOR (hex)
-        additionalUtxoSet
-      }
-      
-      return withRateLimit(
-        HttpUtils.postJson(
-          `${baseUrl}/utils/txs/evaluate/utxos`,
-          payload,
-          Blockfrost.JsonwspOgmiosEvaluationResponse,
-          headers
-        ).pipe(
-          Effect.map(Blockfrost.transformJsonwspOgmiosEvaluationResult),
-          Effect.mapError(wrapError("evaluateTx"))
-        )
-      )
-    }
-    
-    // Otherwise use the simpler /utils/txs/evaluate endpoint with CBOR body
-    const txBytes = Bytes.fromHex(tx)
-    
-    // Create headers with application/cbor content-type
+export const evaluateTx =
+  (baseUrl: string, projectId?: string) => (tx: Transaction.Transaction, additionalUTxOs?: Array<CoreUTxO.UTxO>) => {
+    // Convert Transaction to CBOR hex for evaluation
+    const txCborHex = Transaction.toCBORHex(tx)
+
+    // Always use the /utils/txs/evaluate/utxos JSON endpoint as it's more reliable
+    // The /utils/txs/evaluate CBOR endpoint has intermittent 500 errors
     const headers = {
-      ...(projectId ? { "project_id": projectId } : {}),
-      "Content-Type": "application/cbor"
+      ...(projectId ? { project_id: projectId } : {}),
+      "Content-Type": "application/json"
     }
-    
+
+    // Build additional UTxO set if provided
+    const additionalUtxoSet =
+      additionalUTxOs && additionalUTxOs.length > 0
+        ? Ogmios.toOgmiosUTxOs(additionalUTxOs).map((utxo) => {
+            const txIn = {
+              txId: utxo.transaction.id,
+              index: utxo.index
+            }
+
+            const txOut: Record<string, unknown> = {
+              address: utxo.address,
+              value: utxo.value
+            }
+
+            // Add datum if present
+            if (utxo.datum) {
+              txOut.datum = utxo.datum
+            } else if (utxo.datumHash) {
+              txOut.datumHash = utxo.datumHash
+            }
+
+            return [txIn, txOut]
+          })
+        : []
+
+    const payload = {
+      cbor: txCborHex,
+      additionalUtxoSet
+    }
+
     return withRateLimit(
-      HttpUtils.postUint8Array(
-        `${baseUrl}/utils/txs/evaluate`,
-        txBytes,
-        Blockfrost.BlockfrostEvaluationResponse,
+      HttpUtils.postJson(
+        `${baseUrl}/utils/txs/evaluate/utxos`,
+        payload,
+        Blockfrost.JsonwspOgmiosEvaluationResponse,
         headers
-      ).pipe(
-        Effect.map(Blockfrost.transformEvaluationResult),
-        Effect.mapError(wrapError("evaluateTx"))
-      )
+      ).pipe(Effect.map(Blockfrost.transformJsonwspOgmiosEvaluationResult), Effect.mapError(wrapError("evaluateTx")))
     )
   }

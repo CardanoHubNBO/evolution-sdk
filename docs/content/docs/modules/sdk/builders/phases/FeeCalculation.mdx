@@ -1,6 +1,6 @@
 ---
 title: sdk/builders/phases/FeeCalculation.ts
-nav_order: 149
+nav_order: 142
 parent: Modules
 ---
 
@@ -68,6 +68,6 @@ goto balance
 export declare const executeFeeCalculation: () => Effect.Effect<
   PhaseResult,
   TransactionBuilderError,
-  PhaseContextTag | TxContext | ProtocolParametersTag
+  PhaseContextTag | TxContext | ProtocolParametersTag | BuildOptionsTag
 >
 ```

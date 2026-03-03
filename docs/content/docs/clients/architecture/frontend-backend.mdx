@@ -32,7 +32,7 @@ Frontend applications use API wallet clients (CIP-30) for signing only. They hav
 **Cannot Do**: Build transactions, query blockchain, fee calculation
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Assets, Transaction, createClient } from "@evolution-sdk/evolution";
 
 declare const cardano: any;
 
@@ -81,10 +81,10 @@ Backend services use read-only clients configured with user addresses to build u
 **Cannot Do**: Sign transactions, access private keys
 
 ```typescript twoslash
-import { createClient, Core } from "@evolution-sdk/evolution";
+import { Address, Assets, Transaction, createClient } from "@evolution-sdk/evolution";
 
-export async function buildTransaction(userAddress: string) {
-  // Create read-only client with user's address
+export async function buildTransaction(userAddressBech32: string) {
+  // Create read-only client with user's address (bech32 string)
   const client = createClient({
     network: "mainnet",
     provider: {
@@ -94,21 +94,21 @@ export async function buildTransaction(userAddress: string) {
     },
     wallet: {
       type: "read-only",
-      address: userAddress
+      address: userAddressBech32
     }
   });
 
   // Build unsigned transaction
   const builder = client.newTx();
   builder.payToAddress({
-    address: "addr1qz8eg0aknl96hd3v6x3qfmmz5zhtrq5hn8hmq0x4qd6m2qdppx88rnw3eumv9zv2ctjns05c8jhsqwg98qaxcz2qh45qhjv39c",
-    assets: { lovelace: 5000000n }
+    address: Address.fromBech32("addr1qz8eg0aknl96hd3v6x3qfmmz5zhtrq5hn8hmq0x4qd6m2qdppx88rnw3eumv9zv2ctjns05c8jhsqwg98qaxcz2qh45qhjv39c"),
+    assets: Assets.fromLovelace(5000000n)
   });
 
   // Build and return unsigned transaction
   const result = await builder.build();
   const unsignedTx = await result.toTransaction();
-  const txCbor = Core.Transaction.toCBORHex(unsignedTx);
+  const txCbor = Transaction.toCBORHex(unsignedTx);
 
   return { txCbor };
 }
@@ -142,7 +142,7 @@ export type BuildPaymentResponse = {
 
 // @filename: frontend.ts
 // ===== Frontend (Browser) =====
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Assets, Transaction, createClient } from "@evolution-sdk/evolution";
 import type { BuildPaymentRequest, BuildPaymentResponse } from "./shared";
 
 declare const cardano: any;
@@ -157,8 +157,8 @@ async function sendPayment(recipientAddress: string, lovelace: bigint) {
     wallet: { type: "api", api: walletApi }
   });
 
-  // 3. Get user address
-  const userAddress = await walletClient.address();
+  // 3. Get user address (returns Core Address, convert to bech32 for backend)
+  const userAddress = Address.toBech32(await walletClient.address());
 
   // 4. Request backend to build transaction
   const requestBody: BuildPaymentRequest = {
@@ -186,15 +186,18 @@ async function sendPayment(recipientAddress: string, lovelace: bigint) {
 
 // @filename: backend.ts
 // ===== Backend (Server) =====
-import { createClient, Core } from "@evolution-sdk/evolution";
+import { Address, Assets, Transaction, createClient } from "@evolution-sdk/evolution";
 import type { BuildPaymentResponse } from "./shared";
 
 export async function buildPayment(
-  userAddress: string,
-  recipientAddress: string,
+  userAddressBech32: string,
+  recipientAddressBech32: string,
   lovelace: bigint
 ): Promise<BuildPaymentResponse> {
-  // Create read-only client with user's address
+  // Convert recipient to Core Address for payToAddress
+  const recipientAddress = Address.fromBech32(recipientAddressBech32);
+
+  // Create read-only client with user's address (bech32 string)
   const client = createClient({
     network: "mainnet",
     provider: {
@@ -204,7 +207,7 @@ export async function buildPayment(
     },
     wallet: {
       type: "read-only",
-      address: userAddress
+      address: userAddressBech32
     }
   });
 
@@ -212,13 +215,13 @@ export async function buildPayment(
   const builder = client.newTx();
   builder.payToAddress({
     address: recipientAddress,
-    assets: { lovelace }
+    assets: Assets.fromLovelace(lovelace)
   });
 
   // Return unsigned CBOR for frontend to sign
   const result = await builder.build();
   const unsignedTx = await result.toTransaction();
-  const txCbor = Core.Transaction.toCBORHex(unsignedTx);
+  const txCbor = Transaction.toCBORHex(unsignedTx);
 
   return { txCbor };
 }
@@ -337,7 +340,7 @@ const result = await builder.build();
 const unsignedTx = await result.toTransaction();
 
 // Return to frontend for signing
-return { txCbor: Core.Transaction.toCBORHex(unsignedTx) };
+return { txCbor: Transaction.toCBORHex(unsignedTx) };
 ```
 
 ---

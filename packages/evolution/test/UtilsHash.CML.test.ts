@@ -2,15 +2,15 @@ import * as CML from "@dcspark/cardano-multiplatform-lib-nodejs"
 import { FastCheck, Schema } from "effect"
 import { describe, expect, it } from "vitest"
 
-import * as AuxiliaryData from "../src/core/AuxiliaryData.js"
-import * as AuxiliaryDataHash from "../src/core/AuxiliaryDataHash.js"
-import * as CBOR from "../src/core/CBOR.js"
-import * as CostModel from "../src/core/CostModel.js"
-import * as Data from "../src/core/Data.js"
-import * as Redeemer from "../src/core/Redeemer.js"
-import * as ScriptDataHash from "../src/core/ScriptDataHash.js"
-import * as TransactionBody from "../src/core/TransactionBody.js"
-import * as TransactionHash from "../src/core/TransactionHash.js"
+import * as AuxiliaryData from "../src/AuxiliaryData.js"
+import * as AuxiliaryDataHash from "../src/AuxiliaryDataHash.js"
+import * as CBOR from "../src/CBOR.js"
+import * as CostModel from "../src/CostModel.js"
+import * as Data from "../src/Data.js"
+import * as Redeemer from "../src/Redeemer.js"
+import * as ScriptDataHash from "../src/ScriptDataHash.js"
+import * as TransactionBody from "../src/TransactionBody.js"
+import * as TransactionHash from "../src/TransactionHash.js"
 import * as UtilsHash from "../src/utils/Hash.js"
 
 // Local helper to hex-encode bytes for assertions
@@ -63,10 +63,10 @@ describe("UtilsHash helpers CML parity", () => {
     )
   })
 
-  it("property: hashPlutusData matches CML.hash_plutus_data", () => {
+  it("property: Data.hashData matches CML.hash_plutus_data", () => {
     FastCheck.assert(
       FastCheck.property(Data.arbitrary, (datum) => {
-        const evolutionHash = UtilsHash.hashPlutusData(datum)
+        const evolutionHash = Data.hashData(datum)
         const evolutionBytes = evolutionHash.hash
 
         const hex = Data.toCBORHex(datum)

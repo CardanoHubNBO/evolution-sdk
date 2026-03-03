@@ -1,6 +1,6 @@
 ---
 title: sdk/provider/Maestro.ts
-nav_order: 175
+nav_order: 161
 parent: Modules
 ---
 
@@ -114,7 +114,7 @@ getDelegation: (rewardAddress: Parameters<Provider["getDelegation"]>[0]) => Prom
 **Signature**
 
 ```ts
-getDatum: (datumHash: Parameters<Provider["getDatum"]>[0]) => Promise<string>
+getDatum: (datumHash: Parameters<Provider["getDatum"]>[0]) => Promise<Data>
 ```
 
 ### awaitTx (property)
@@ -131,7 +131,7 @@ awaitTx: (txHash: Parameters<Provider["awaitTx"]>[0], checkInterval?: Parameters
 **Signature**
 
 ```ts
-submitTx: (cbor: Parameters<Provider["submitTx"]>[0]) => Promise<string>
+submitTx: (cbor: Parameters<Provider["submitTx"]>[0]) => Promise<TransactionHash>
 ```
 
 ### evaluateTx (property)

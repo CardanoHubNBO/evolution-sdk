@@ -1,6 +1,6 @@
 ---
 title: sdk/provider/Kupmios.ts
-nav_order: 174
+nav_order: 160
 parent: Modules
 ---
 
@@ -115,7 +115,7 @@ getDelegation: (rewardAddress: Parameters<Provider["getDelegation"]>[0]) => Prom
 **Signature**
 
 ```ts
-getDatum: (datumHash: Parameters<Provider["getDatum"]>[0]) => Promise<string>
+getDatum: (datumHash: Parameters<Provider["getDatum"]>[0]) => Promise<Data>
 ```
 
 ### awaitTx (property)
@@ -141,5 +141,5 @@ evaluateTx: (tx: Parameters<Provider["evaluateTx"]>[0], additionalUTxOs?: Parame
 **Signature**
 
 ```ts
-submitTx: (tx: Parameters<Provider["submitTx"]>[0]) => Promise<string>
+submitTx: (tx: Parameters<Provider["submitTx"]>[0]) => Promise<TransactionHash>
 ```

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "@effect/vitest"
 
-import * as Assets from "../src/sdk/Assets.js"
+import * as CoreAddress from "../src/Address.js"
+import * as CoreAssets from "../src/Assets/index.js"
 import type { TxBuilderConfig } from "../src/sdk/builders/TransactionBuilder.js"
 import { makeTxBuilder } from "../src/sdk/builders/TransactionBuilder.js"
-import type * as UTxO from "../src/sdk/UTxO.js"
-import { createTestUtxo } from "./utils/utxo-helpers.js"
+import * as CoreUTxO from "../src/UTxO.js"
+import { createCoreTestUtxo } from "./utils/utxo-helpers.js"
 
 const PROTOCOL_PARAMS = {
   minFeeCoefficient: 44n,
@@ -39,91 +40,97 @@ function toHex(str: string): string {
  * Create fragmented wallet with multiple UTxOs containing mixed assets.
  * Simulates a real-world wallet that needs consolidation.
  */
-const createFragmentedWallet = (): Array<UTxO.UTxO> => [
+const createFragmentedWallet = (): Array<CoreUTxO.UTxO> => {
   // UTxO 1: Large ADA + some fungible tokens + NFT
-  createTestUtxo({
-    txHash: "1".repeat(64),
-    outputIndex: 0,
+  let assets1 = CoreAssets.fromLovelace(150_000_000n)
+  assets1 = CoreAssets.addByHex(assets1, FUNGIBLE_POLICY_A, toHex("HOSKY"), 500_000n)
+  assets1 = CoreAssets.addByHex(assets1, NFT_POLICY_C, toHex("NFT001"), 1n)
+  const utxo1Base = createCoreTestUtxo({
+    transactionId: "1".repeat(64),
+    index: 0,
     address: SOURCE_ADDRESS,
-    lovelace: 150_000_000n, // 150 ADA
-    nativeAssets: {
-      [`${FUNGIBLE_POLICY_A}${toHex("HOSKY")}`]: 500_000n,
-      [`${NFT_POLICY_C}${toHex("NFT001")}`]: 1n
-    }
-  }),
-  // UTxO 2: Just ADA
-  createTestUtxo({
-    txHash: "2".repeat(64),
-    outputIndex: 0,
-    address: SOURCE_ADDRESS,
-    lovelace: 50_000_000n // 50 ADA
-  }),
-  // UTxO 3: Mixed tokens from different policies
-  createTestUtxo({
-    txHash: "3".repeat(64),
-    outputIndex: 0,
-    address: SOURCE_ADDRESS,
-    lovelace: 10_000_000n, // 10 ADA
-    nativeAssets: {
-      [`${FUNGIBLE_POLICY_A}${toHex("SNEK")}`]: 250_000n,
-      [`${FUNGIBLE_POLICY_B}${toHex("SUNDAE")}`]: 100_000n,
-      [`${NFT_POLICY_C}${toHex("NFT002")}`]: 1n,
-      [`${NFT_POLICY_C}${toHex("NFT003")}`]: 1n
-    }
-  }),
-  // UTxO 4: Large ADA only
-  createTestUtxo({
-    txHash: "4".repeat(64),
-    outputIndex: 0,
-    address: SOURCE_ADDRESS,
-    lovelace: 300_000_000n // 300 ADA
-  }),
-  // UTxO 5: More tokens + NFTs
-  createTestUtxo({
-    txHash: "5".repeat(64),
-    outputIndex: 0,
-    address: SOURCE_ADDRESS,
-    lovelace: 5_000_000n, // 5 ADA
-    nativeAssets: {
-      [`${FUNGIBLE_POLICY_A}${toHex("HOSKY")}`]: 300_000n, // More HOSKY (same as UTxO 1)
-      [`${NFT_POLICY_D}${toHex("CNFT001")}`]: 1n,
-      [`${NFT_POLICY_D}${toHex("CNFT002")}`]: 1n
-    }
-  }),
-  // UTxO 6: Small ADA
-  createTestUtxo({
-    txHash: "6".repeat(64),
-    outputIndex: 0,
-    address: SOURCE_ADDRESS,
-    lovelace: 25_000_000n // 25 ADA
+    lovelace: 150_000_000n
   })
-];
+  const utxo1 = new CoreUTxO.UTxO({ ...utxo1Base, assets: assets1 })
+
+  // UTxO 2: Just ADA
+  const utxo2 = createCoreTestUtxo({
+    transactionId: "2".repeat(64),
+    index: 0,
+    address: SOURCE_ADDRESS,
+    lovelace: 50_000_000n
+  })
+
+  // UTxO 3: Mixed tokens from different policies
+  let assets3 = CoreAssets.fromLovelace(10_000_000n)
+  assets3 = CoreAssets.addByHex(assets3, FUNGIBLE_POLICY_A, toHex("SNEK"), 250_000n)
+  assets3 = CoreAssets.addByHex(assets3, FUNGIBLE_POLICY_B, toHex("SUNDAE"), 100_000n)
+  assets3 = CoreAssets.addByHex(assets3, NFT_POLICY_C, toHex("NFT002"), 1n)
+  assets3 = CoreAssets.addByHex(assets3, NFT_POLICY_C, toHex("NFT003"), 1n)
+  const utxo3Base = createCoreTestUtxo({
+    transactionId: "3".repeat(64),
+    index: 0,
+    address: SOURCE_ADDRESS,
+    lovelace: 10_000_000n
+  })
+  const utxo3 = new CoreUTxO.UTxO({ ...utxo3Base, assets: assets3 })
+
+  // UTxO 4: Large ADA only
+  const utxo4 = createCoreTestUtxo({
+    transactionId: "4".repeat(64),
+    index: 0,
+    address: SOURCE_ADDRESS,
+    lovelace: 300_000_000n
+  })
+
+  // UTxO 5: More tokens + NFTs
+  let assets5 = CoreAssets.fromLovelace(5_000_000n)
+  assets5 = CoreAssets.addByHex(assets5, FUNGIBLE_POLICY_A, toHex("HOSKY"), 300_000n)
+  assets5 = CoreAssets.addByHex(assets5, NFT_POLICY_D, toHex("CNFT001"), 1n)
+  assets5 = CoreAssets.addByHex(assets5, NFT_POLICY_D, toHex("CNFT002"), 1n)
+  const utxo5Base = createCoreTestUtxo({
+    transactionId: "5".repeat(64),
+    index: 0,
+    address: SOURCE_ADDRESS,
+    lovelace: 5_000_000n
+  })
+  const utxo5 = new CoreUTxO.UTxO({ ...utxo5Base, assets: assets5 })
+
+  // UTxO 6: Small ADA
+  const utxo6 = createCoreTestUtxo({
+    transactionId: "6".repeat(64),
+    index: 0,
+    address: SOURCE_ADDRESS,
+    lovelace: 25_000_000n
+  })
+
+  return [utxo1, utxo2, utxo3, utxo4, utxo5, utxo6]
+}
 
 /**
  * Create simple ADA-only wallet for basic tests
  */
-const createSimpleAdaWallet = (): Array<UTxO.UTxO> => [
-  createTestUtxo({
-    txHash: "a".repeat(64),
-    outputIndex: 0,
+const createSimpleAdaWallet = (): Array<CoreUTxO.UTxO> => [
+  createCoreTestUtxo({
+    transactionId: "a".repeat(64),
+    index: 0,
     address: SOURCE_ADDRESS,
     lovelace: 200_000_000n // 200 ADA
   }),
-  createTestUtxo({
-    txHash: "b".repeat(64),
-    outputIndex: 0,
+  createCoreTestUtxo({
+    transactionId: "b".repeat(64),
+    index: 0,
     address: SOURCE_ADDRESS,
     lovelace: 150_000_000n // 150 ADA
   })
-];
+]
 
 // ============================================================================
 // Test Suite
 // ============================================================================
 
 describe("TxBuilder Unfrack + DrainTo Integration", () => {
-  const baseConfig: TxBuilderConfig = {
-  }
+  const baseConfig: TxBuilderConfig = {}
 
   // ==========================================================================
   // Basic Combination Tests
@@ -135,15 +142,14 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       // Arrange: Simple ADA-only wallet
       const utxos = createSimpleAdaWallet()
 
-      const builder = makeTxBuilder(baseConfig)
-        .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n) // 1 ADA minimum payment
-        })
+      const builder = makeTxBuilder(baseConfig).payToAddress({
+        address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+        assets: CoreAssets.fromLovelace(1_000_000n) // 1 ADA minimum payment
+      })
 
       // Act: Drain to output 0 with ADA subdivision
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -152,7 +158,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
             subdivideThreshold: 100_000_000n, // 100 ADA
             subdividePercentages: [50, 30, 20] // Split into 3 outputs
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -161,7 +167,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.inputs.length).toBe(1)
       expect(tx.body.outputs.length).toBe(4) // Exact: 1 payment + 3 subdivided change outputs
       expect(tx.body.fee).toBe(173_861n) // Exact deterministic fee (420 bytes * 44 + 155_381, 4 outputs save 8 bytes)
-      
+
       // Verify exact output amounts (from 200 ADA input - 1 ADA payment - fee)
       expect(tx.body.outputs[0].assets.lovelace).toBe(1_000_000n) // Payment
       expect(tx.body.outputs[1].assets.lovelace).toBe(99_413_069n) // 50% of 198,826,139 change
@@ -176,30 +182,29 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
 
     it("should drain without subdivision when below threshold", async () => {
       // Arrange: Small ADA amounts below subdivision threshold
-      const utxos: Array<UTxO.UTxO> = [
-        {
-          txHash: "a".repeat(64),
-          outputIndex: 0,
+      const utxos: Array<CoreUTxO.UTxO> = [
+        createCoreTestUtxo({
+          transactionId: "a".repeat(64),
+          index: 0,
           address: SOURCE_ADDRESS,
-          assets: { lovelace: 50_000_000n } // 50 ADA
-        },
-        {
-          txHash: "b".repeat(64),
-          outputIndex: 0,
+          lovelace: 50_000_000n // 50 ADA
+        }),
+        createCoreTestUtxo({
+          transactionId: "b".repeat(64),
+          index: 0,
           address: SOURCE_ADDRESS,
-          assets: { lovelace: 30_000_000n } // 30 ADA
-        }
+          lovelace: 30_000_000n // 30 ADA
+        })
       ]
 
-      const builder = makeTxBuilder(baseConfig)
-        .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
-        })
+      const builder = makeTxBuilder(baseConfig).payToAddress({
+        address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+        assets: CoreAssets.fromLovelace(1_000_000n)
+      })
 
       // Act: Drain with subdivision threshold of 100 ADA (total is 80 ADA, below threshold)
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -207,7 +212,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
           ada: {
             subdivideThreshold: 100_000_000n // 100 ADA threshold
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -216,11 +221,11 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.inputs.length).toBe(1)
       expect(tx.body.outputs.length).toBe(2) // Exact: 1 payment + 1 change (no subdivision)
       expect(tx.body.fee).toBe(168_141n) // Exact deterministic fee (290 bytes * 44 + 155_381, 2 outputs save 4 bytes)
-      
+
       // Verify exact output amounts (from 50 ADA input - 1 ADA payment - fee)
       expect(tx.body.outputs[0].assets.lovelace).toBe(1_000_000n) // Payment
       expect(tx.body.outputs[1].assets.lovelace).toBe(48_831_859n) // Change (50M - 1M - fee)
-      
+
       // All outputs should be ADA-only
       tx.body.outputs.forEach((output) => {
         expect(output.assets.multiAsset).toBeUndefined()
@@ -240,13 +245,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Drain with token bundling (no isolation or grouping)
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -257,7 +262,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
           ada: {
             subdivideThreshold: 100_000_000n // 100 ADA
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -268,9 +273,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.fee).toBe(213_769n) // Exact deterministic fee (1327 bytes * 44 + 155_381, 12 outputs save 24 bytes)
 
       // Verify we have both token outputs and ADA-only outputs
-      const tokenOutputs = tx.body.outputs.filter(
-        (output) => output.assets.multiAsset !== undefined
-      )
+      const tokenOutputs = tx.body.outputs.filter((output) => output.assets.multiAsset !== undefined)
       expect(tokenOutputs.length).toBe(4) // Exact: 4 token bundle outputs
     })
 
@@ -281,13 +284,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Drain with fungible isolation
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -299,7 +302,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
           ada: {
             subdivideThreshold: 100_000_000n
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -310,9 +313,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.fee).toBe(213_769n) // Exact deterministic fee (1327 bytes * 44 + 155_381, 12 outputs save 24 bytes)
 
       // Verify separate outputs for fungibles vs NFTs
-      const tokenOutputs = tx.body.outputs.filter(
-        (output) => output.assets.multiAsset !== undefined
-      )
+      const tokenOutputs = tx.body.outputs.filter((output) => output.assets.multiAsset !== undefined)
       expect(tokenOutputs.length).toBe(4) // Exact: 4 token bundle outputs
     })
 
@@ -323,13 +324,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Drain with NFT policy grouping
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -341,7 +342,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
           ada: {
             subdivideThreshold: 100_000_000n
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -352,9 +353,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.fee).toBe(213_769n) // Exact deterministic fee (1327 bytes * 44 + 155_381, 12 outputs save 24 bytes)
 
       // NFTs from the same policy should be in the same output
-      const tokenOutputs = tx.body.outputs.filter(
-        (output) => output.assets.multiAsset !== undefined
-      )
+      const tokenOutputs = tx.body.outputs.filter((output) => output.assets.multiAsset !== undefined)
       expect(tokenOutputs.length).toBe(4) // Exact: 4 token bundle outputs
     })
 
@@ -365,13 +364,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Drain with full Unfrack.It optimization
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -385,7 +384,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
             subdivideThreshold: 100_000_000n,
             subdividePercentages: [40, 25, 15, 10, 10] // Flexible ADA distribution
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -396,12 +395,8 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.fee).toBe(208_049n) // Exact deterministic fee (1197 bytes * 44 + 155_381, 10 outputs save 20 bytes)
 
       // Count output types
-      const adaOnlyOutputs = tx.body.outputs.filter(
-        (output) => output.assets.multiAsset === undefined
-      )
-      const tokenOutputs = tx.body.outputs.filter(
-        (output) => output.assets.multiAsset !== undefined
-      )
+      const adaOnlyOutputs = tx.body.outputs.filter((output) => output.assets.multiAsset === undefined)
+      const tokenOutputs = tx.body.outputs.filter((output) => output.assets.multiAsset !== undefined)
 
       expect(adaOnlyOutputs.length).toBe(6) // Exact: 1 payment + 5 ADA subdivisions
       expect(tokenOutputs.length).toBe(4) // Exact: 4 token bundles
@@ -421,17 +416,17 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Drain without any unfracking (standard consolidation)
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         // No unfrack options
-        protocolParameters: PROTOCOL_PARAMS,
+        protocolParameters: PROTOCOL_PARAMS
       })
 
       const tx = await signBuilder.toTransaction()
@@ -441,9 +436,9 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.outputs.length).toBeGreaterThanOrEqual(1) // At least payment output
       expect(tx.body.fee).toBeGreaterThan(0n) // Fee must be positive
 
-      const totalInput = utxos.reduce((sum, utxo) => sum + Assets.getLovelace(utxo.assets), 0n)
+      const totalInput = utxos.reduce((sum, utxo) => sum + utxo.assets.lovelace, 0n)
       const totalOutput = tx.body.outputs.reduce((sum, output) => sum + output.assets.lovelace, 0n)
-      
+
       // Verify balance: inputs = outputs + fee
       expect(totalInput).toBe(totalOutput + tx.body.fee)
 
@@ -460,13 +455,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Drain with empty token options (only ADA subdivision active)
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -478,7 +473,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
             subdivideThreshold: 100_000_000n,
             subdividePercentages: [60, 40]
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -496,31 +491,31 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
 
     it("should handle very small leftover amounts with unfracking", async () => {
       // Arrange: UTxOs with small total that won't subdivide
-      const utxos: Array<UTxO.UTxO> = [
-        {
-          txHash: "a".repeat(64),
-          outputIndex: 0,
+      const utxos: Array<CoreUTxO.UTxO> = [
+        createCoreTestUtxo({
+          transactionId: "a".repeat(64),
+          index: 0,
           address: SOURCE_ADDRESS,
-          assets: { lovelace: 10_000_000n } // 10 ADA
-        },
-        {
-          txHash: "b".repeat(64),
-          outputIndex: 0,
+          lovelace: 10_000_000n // 10 ADA
+        }),
+        createCoreTestUtxo({
+          transactionId: "b".repeat(64),
+          index: 0,
           address: SOURCE_ADDRESS,
-          assets: { lovelace: 5_000_000n } // 5 ADA
-        }
+          lovelace: 5_000_000n // 5 ADA
+        })
       ]
 
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(10_000_000n) // 10 ADA payment
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(10_000_000n) // 10 ADA payment
         })
 
       // Act: Drain with subdivision threshold much higher than leftover
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -528,7 +523,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
           ada: {
             subdivideThreshold: 100_000_000n // 100 ADA (leftover is ~5 ADA)
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -539,10 +534,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.fee).toBe(169_725n) // Exact deterministic fee (326 bytes * 44 + 155_381, 2 outputs save 4 bytes)
 
       // Verify exact total output
-      const totalOutput = tx.body.outputs.reduce(
-        (sum, output) => sum + output.assets.lovelace,
-        0n
-      )
+      const totalOutput = tx.body.outputs.reduce((sum, output) => sum + output.assets.lovelace, 0n)
       expect(totalOutput).toBe(14_830_275n) // 15M - fee (15,000,000 - 169,725)
     })
 
@@ -553,17 +545,17 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(5_000_000n) // First payment
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(5_000_000n) // First payment
         })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(3_000_000n) // Second payment
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(3_000_000n) // Second payment
         })
 
       // Act: Drain to first output with unfracking
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0, // Drain into first payment output
         protocolParameters: PROTOCOL_PARAMS,
@@ -574,7 +566,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
           ada: {
             subdivideThreshold: 100_000_000n
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -585,29 +577,26 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.fee).toBe(216_629n) // Exact deterministic fee (1392 bytes * 44 + 155_381, 13 outputs save 26 bytes)
 
       // Verify exact total output
-      const totalOutput = tx.body.outputs.reduce(
-        (sum, output) => sum + output.assets.lovelace,
-        0n
-      )
+      const totalOutput = tx.body.outputs.reduce((sum, output) => sum + output.assets.lovelace, 0n)
       expect(totalOutput).toBe(539_783_371n) // 540M - fee (540,000,000 - 216,629)
     })
 
     it("should respect minimum UTxO requirements when subdividing small amounts", async () => {
       // Arrange: Small wallet that would violate min UTxO if subdivided naively
       const utxos = [
-        {
-          txHash: "a".repeat(64),
-          outputIndex: 0,
+        createCoreTestUtxo({
+          transactionId: "a".repeat(64),
+          index: 0,
           address: SOURCE_ADDRESS,
-          assets: { lovelace: 3_000_000n } // 3 ADA total
-        }
+          lovelace: 3_000_000n // 3 ADA total
+        })
       ]
 
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n) // 1 ADA payment
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n) // 1 ADA payment
         })
 
       // Act: Try to subdivide into percentages that would create tiny outputs
@@ -615,7 +604,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       // Subdividing by [25, 25, 25, 25] would create 4 outputs of ~0.46 ADA each
       // which is BELOW minimum UTxO requirement of ~1.72 ADA
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -624,7 +613,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
             subdivideThreshold: 500_000n, // 0.5 ADA (very low threshold)
             subdividePercentages: [25, 25, 25, 25]
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -633,10 +622,10 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       expect(tx.body.inputs.length).toBe(1)
       expect(tx.body.outputs.length).toBe(5) // Exact: 1 payment + 4 subdivided outputs
       expect(tx.body.fee).toBe(176_721n) // Exact deterministic fee (485 bytes * 44 + 155_381, 5 outputs save 10 bytes)
-      
+
       // Calculate actual minimum UTxO for ADA-only output
       const actualMinUtxo = 172_400n
-      
+
       // All outputs should meet minimum
       tx.body.outputs.forEach((output) => {
         expect(output.assets.lovelace).toBeGreaterThanOrEqual(actualMinUtxo)
@@ -657,13 +646,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n) // Minimal payment to trigger consolidation
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n) // Minimal payment to trigger consolidation
         })
 
       // Act: Full wallet optimization
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -677,7 +666,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
             subdivideThreshold: 50_000_000n, // 50 ADA threshold (lower for smaller wallets)
             subdividePercentages: [50, 25, 15, 10] // 4-way split
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
@@ -689,9 +678,7 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
 
       // Verify we have a good mix of outputs
       const adaOnly = tx.body.outputs.filter((o) => o.assets.multiAsset === undefined)
-      const withTokens = tx.body.outputs.filter(
-        (o) => o.assets.multiAsset !== undefined
-      )
+      const withTokens = tx.body.outputs.filter((o) => o.assets.multiAsset !== undefined)
 
       expect(adaOnly.length).toBe(5) // Exact: 1 payment + 4 ADA subdivisions
       expect(withTokens.length).toBe(4) // Exact: 4 token bundles
@@ -704,13 +691,13 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
       const builder = makeTxBuilder(baseConfig)
         .collectFrom({ inputs: utxos })
         .payToAddress({
-          address: DESTINATION_ADDRESS,
-          assets: Assets.fromLovelace(1_000_000n)
+          address: CoreAddress.fromBech32(DESTINATION_ADDRESS),
+          assets: CoreAssets.fromLovelace(1_000_000n)
         })
 
       // Act: Migrate everything to destination with optimization
       const signBuilder = await builder.build({
-        changeAddress: SOURCE_ADDRESS,
+        changeAddress: CoreAddress.fromBech32(SOURCE_ADDRESS),
         availableUtxos: utxos,
         drainTo: 0,
         protocolParameters: PROTOCOL_PARAMS,
@@ -724,22 +711,19 @@ describe("TxBuilder Unfrack + DrainTo Integration", () => {
             subdivideThreshold: 100_000_000n,
             subdividePercentages: [35, 25, 20, 10, 10] // 5-way split for flexibility
           }
-        },
+        }
       })
 
       const tx = await signBuilder.toTransaction()
 
       // Strict deterministic expectations - wallet migration with full optimization
       expect(tx.body.inputs.length).toBe(6) // All source UTxOs
-      expect(tx.body.outputs.length).toBe(10) // Exact: 1 payment + 9 change outputs  
+      expect(tx.body.outputs.length).toBe(10) // Exact: 1 payment + 9 change outputs
       expect(tx.body.fee).toBe(208_049n) // Exact deterministic fee (1197 bytes * 44 + 155_381, 10 outputs save 20 bytes)
 
-            // Verify balance: total input (540M ADA) = outputs + fee
-      const totalOutput = tx.body.outputs.reduce(
-        (sum, output) => sum + output.assets.lovelace,
-        0n
-      )
-      
+      // Verify balance: total input (540M ADA) = outputs + fee
+      const totalOutput = tx.body.outputs.reduce((sum, output) => sum + output.assets.lovelace, 0n)
+
       // Expected: 540M total input = total output + fee
       expect(totalOutput + tx.body.fee).toBe(540_000_000n) // Exact balance: inputs = outputs + fee
     })

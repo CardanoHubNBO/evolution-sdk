@@ -10,23 +10,23 @@
 
 import { Effect, Ref } from "effect"
 
-import * as Assets from "../../Assets.js"
+import * as CoreAssets from "../../../Assets/index.js"
 import * as EvaluationStateManager from "../EvaluationStateManager.js"
-import {
-  BuildOptionsTag,
-  PhaseContextTag,
-  TransactionBuilderError,
-  TxContext
-} from "../TransactionBuilder.js"
+import { mintToAssets } from "../operations/Mint.js"
+import { BuildOptionsTag, PhaseContextTag, TransactionBuilderError, TxContext } from "../TransactionBuilder.js"
 import type { PhaseResult } from "./Phases.js"
+import { calculateCertificateBalance, calculateProposalDeposits, calculateWithdrawals } from "./utils.js"
 
 /**
  * Helper: Format assets for logging (BigInt-safe, truncates long unit names)
  */
-const formatAssetsForLog = (assets: Assets.Assets): string => {
-  return Object.entries(assets)
-    .map(([unit, amount]) => `${unit.substring(0, 16)}...: ${amount.toString()}`)
-    .join(", ")
+const formatAssetsForLog = (assets: CoreAssets.Assets): string => {
+  const parts: Array<string> = [`lovelace: ${CoreAssets.lovelaceOf(assets)}`]
+  for (const unit of CoreAssets.getUnits(assets)) {
+    const amount = CoreAssets.getByUnit(assets, unit)
+    parts.push(`${unit.substring(0, 16)}...: ${amount.toString()}`)
+  }
+  return parts.join(", ")
 }
 
 /**
@@ -73,24 +73,45 @@ export const executeBalance = (): Effect.Effect<
 
     yield* Effect.logDebug(`[Balance] Starting balance verification (attempt ${buildCtx.attempt})`)
 
-    // Step 2: Calculate delta = inputs - outputs - change - fee
+    // Step 2: Calculate delta = inputs + mint + withdrawals + refunds - outputs - change - fee - deposits
     const state = yield* Ref.get(ctx)
     const inputAssets = state.totalInputAssets
     const outputAssets = state.totalOutputAssets
+    const mintAssets = mintToAssets(state.mint)
+
+    // Calculate certificate deposits and refunds
+    const { deposits: certificateDeposits, refunds: certificateRefunds } = calculateCertificateBalance(
+      state.certificates,
+      state.poolDeposits
+    )
+
+    // Calculate proposal deposits (governance actions require deposits)
+    const proposalDeposits = calculateProposalDeposits(state.proposalProcedures)
+
+    // Calculate total withdrawals
+    const totalWithdrawals = calculateWithdrawals(state.withdrawals)
 
     // Calculate total change assets
     const changeAssets = buildCtx.changeOutputs.reduce(
-      (acc, output) => Assets.merge(acc, output.assets),
-      Assets.empty()
+      (acc, output) => CoreAssets.merge(acc, output.assets),
+      CoreAssets.zero
     )
 
-    // Delta = inputs - outputs - change - fee
-    let delta = Assets.subtract(inputAssets, outputAssets)
-    delta = Assets.subtract(delta, changeAssets)
-    delta = Assets.subtractLovelace(delta, buildCtx.calculatedFee)
+    // Delta = inputs + mint + withdrawals + refunds - outputs - change - fee - deposits
+    // Mint adds assets (positive) or removes assets (negative for burns)
+    // Withdrawals and refunds add to available balance (money IN)
+    // Deposits subtract from available balance (money OUT)
+    let delta = CoreAssets.merge(inputAssets, mintAssets)
+    delta = CoreAssets.addLovelace(delta, totalWithdrawals)
+    delta = CoreAssets.addLovelace(delta, certificateRefunds)
+    delta = CoreAssets.subtract(delta, outputAssets)
+    delta = CoreAssets.subtract(delta, changeAssets)
+    delta = CoreAssets.subtractLovelace(delta, buildCtx.calculatedFee)
+    delta = CoreAssets.subtractLovelace(delta, certificateDeposits)
+    delta = CoreAssets.subtractLovelace(delta, proposalDeposits)
 
     // Check if balanced: lovelace must be exactly 0 and all native assets must be 0
-    const deltaLovelace = Assets.getLovelace(delta)
+    const deltaLovelace = CoreAssets.lovelaceOf(delta)
     const isBalanced = deltaLovelace === 0n
 
     yield* Effect.logDebug(
@@ -105,14 +126,16 @@ export const executeBalance = (): Effect.Effect<
     // Step 3: Check if balanced (delta is empty) → complete or evaluate
     if (isBalanced) {
       yield* Effect.logDebug("[Balance] Transaction balanced!")
-      
+
       // Check if transaction has scripts that need evaluation
-      // Only route to evaluation if there are redeemers WITHOUT exUnits
-      if (EvaluationStateManager.hasUnevaluatedRedeemers(state.redeemers)) {
+      // Route to evaluation if there are:
+      // 1. Resolved redeemers WITHOUT exUnits, OR
+      // 2. Any deferred redeemers (need resolution before evaluation)
+      if (EvaluationStateManager.hasUnevaluatedRedeemers(state.redeemers) || state.deferredRedeemers.size > 0) {
         yield* Effect.logDebug("[Balance] Unevaluated redeemers detected - routing to Evaluation phase")
         return { next: "evaluation" as const }
       }
-      
+
       // Balanced and evaluated - transaction is complete
       // Note: Collateral already ran earlier (before ChangeCreation)
       yield* Effect.logDebug("[Balance] Transaction balanced and evaluated - complete!")
@@ -120,7 +143,8 @@ export const executeBalance = (): Effect.Effect<
     }
 
     // Step 4: Not balanced - check for native assets in delta (shouldn't happen)
-    const hasNativeAssets = Object.keys(delta).some((key) => key !== "lovelace")
+    // getUnits always includes "lovelace" at index 0, so length > 1 means native assets present
+    const hasNativeAssets = CoreAssets.getUnits(delta).length > 1
     if (hasNativeAssets) {
       return yield* Effect.fail(
         new TransactionBuilderError({
@@ -158,8 +182,15 @@ export const executeBalance = (): Effect.Effect<
 
         // Merge delta into target output
         const targetOutput = outputs[drainToIndex]
-        const newAssets = Assets.addLovelace(targetOutput.assets, deltaLovelace)
-        const updatedOutput = { ...targetOutput, assets: newAssets }
+        const newAssets = CoreAssets.addLovelace(targetOutput.assets, deltaLovelace)
+
+        // Create new TransactionOutput with updated assets
+        const updatedOutput = new (targetOutput.constructor as any)({
+          address: targetOutput.address,
+          assets: newAssets,
+          datumOption: targetOutput.datumOption,
+          scriptRef: targetOutput.scriptRef
+        })
 
         // Update outputs
         const newOutputs = [...outputs]
@@ -167,8 +198,8 @@ export const executeBalance = (): Effect.Effect<
 
         // Recalculate totalOutputAssets
         const newTotalOutputAssets = newOutputs.reduce(
-          (acc, output) => Assets.merge(acc, output.assets),
-          Assets.empty()
+          (acc, output) => CoreAssets.merge(acc, output.assets),
+          CoreAssets.zero
         )
 
         yield* Ref.update(ctx, (s) => ({
@@ -179,7 +210,7 @@ export const executeBalance = (): Effect.Effect<
 
         yield* Effect.logDebug(
           `[Balance] DrainTo mode: Merged ${deltaLovelace} lovelace into output[${drainToIndex}]. ` +
-            `New output value: ${Assets.getLovelace(newAssets)}. Transaction balanced.`
+            `New output value: ${CoreAssets.lovelaceOf(newAssets)}. Transaction balanced.`
         )
         return { next: "complete" as const }
       } else if (isBurnMode) {
@@ -195,13 +226,13 @@ export const executeBalance = (): Effect.Effect<
         // - Transaction rebuilt with 1 output has smaller fee
         // - Delta is the fee difference that should go into change
         // Solution: Route back to ChangeCreation to recreate change with updated fee
-        
+
         yield* Effect.logDebug(
           `[Balance] Positive delta detected: ${deltaLovelace} lovelace. ` +
-          `Likely from fee reduction after output count change. ` +
-          `Routing back to changeCreation for convergence.`
+            `Likely from fee reduction after output count change. ` +
+            `Routing back to changeCreation for convergence.`
         )
-        
+
         return { next: "changeCreation" as const }
       }
     }

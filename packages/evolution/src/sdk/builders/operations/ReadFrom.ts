@@ -13,6 +13,7 @@
 
 import { Effect, Ref } from "effect"
 
+import * as CoreUTxO from "../../../UTxO.js"
 import { TransactionBuilderError, TxContext } from "../TransactionBuilder.js"
 import type { ReadFromParams } from "./Operations.js"
 
@@ -29,9 +30,13 @@ import type { ReadFromParams } from "./Operations.js"
  * @since 2.0.0
  * @category programs
  */
-export const createReadFromProgram = (params: ReadFromParams) =>
+export const createReadFromProgram = (
+  params: ReadFromParams
+): Effect.Effect<void, TransactionBuilderError, TxContext> =>
   Effect.gen(function* () {
     const ctx = yield* TxContext
+
+    yield* Effect.logDebug(`[ReadFrom] Adding ${params.referenceInputs.length} reference input(s)`)
 
     // 1. Validate reference inputs exist
     if (params.referenceInputs.length === 0) {
@@ -44,12 +49,8 @@ export const createReadFromProgram = (params: ReadFromParams) =>
 
     // 2. Validate no conflicts with regular inputs
     const state = yield* Ref.get(ctx)
-    const refInputKeys = new Set(
-      params.referenceInputs.map((utxo) => `${utxo.txHash}#${utxo.outputIndex}`)
-    )
-    const selectedInputKeys = new Set(
-      state.selectedUtxos.map((utxo) => `${utxo.txHash}#${utxo.outputIndex}`)
-    )
+    const refInputKeys = new Set(params.referenceInputs.map((utxo) => CoreUTxO.toOutRefString(utxo)))
+    const selectedInputKeys = new Set(state.selectedUtxos.map((utxo) => CoreUTxO.toOutRefString(utxo)))
 
     const refInputKeysArray = Array.from(refInputKeys)
     for (const refKey of refInputKeysArray) {
@@ -67,4 +68,8 @@ export const createReadFromProgram = (params: ReadFromParams) =>
       ...state,
       referenceInputs: [...state.referenceInputs, ...params.referenceInputs]
     }))
+
+    yield* Effect.logDebug(
+      `[ReadFrom] State now has ${state.referenceInputs.length + params.referenceInputs.length} reference input(s)`
+    )
   })

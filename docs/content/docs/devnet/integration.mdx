@@ -27,9 +27,8 @@ This guide demonstrates these patterns with complete, runnable examples.
 This example shows the full cycle from cluster creation to confirmed transaction:
 
 ```typescript twoslash
-import { Devnet, DevnetDefault } from "@evolution-sdk/devnet";
-import { Core, createClient } from "@evolution-sdk/evolution";
-import * as Assets from "@evolution-sdk/evolution/sdk/Assets";
+import { Cluster, Config, Genesis } from "@evolution-sdk/devnet";
+import { Address, Assets, TransactionHash, createClient } from "@evolution-sdk/evolution";
 
 const MNEMONIC = "your twenty-four word mnemonic phrase here";
 
@@ -41,13 +40,13 @@ async function completeWorkflow() {
   });
 
   const senderAddress = await wallet.address();
-  const senderAddressHex = Core.Address.toHex(Core.Address.fromBech32(senderAddress));
+  const senderAddressHex = Address.toHex(senderAddress);
 
   console.log("Sender address:", senderAddress);
 
   // Step 2: Create genesis configuration with funded address
   const genesisConfig = {
-    ...DevnetDefault.DEFAULT_SHELLEY_GENESIS,
+    ...Config.DEFAULT_SHELLEY_GENESIS,
     slotLength: 0.1,     // 100ms blocks
     epochLength: 100,
     initialFunds: {
@@ -56,7 +55,7 @@ async function completeWorkflow() {
   };
 
   // Step 3: Create and start devnet cluster
-  const cluster = await Devnet.Cluster.make({
+  const cluster = await Cluster.make({
     clusterName: "integration-example",
     ports: { node: 3001, submit: 3002 },
     shelleyGenesis: genesisConfig,
@@ -64,7 +63,7 @@ async function completeWorkflow() {
     ogmios: { enabled: true, port: 1337, logLevel: "info" }
   });
 
-  await Devnet.Cluster.start(cluster);
+  await Cluster.start(cluster);
   
   // Wait for Kupo and Ogmios to fully initialize
   await new Promise(resolve => setTimeout(resolve, 8000));
@@ -92,15 +91,16 @@ async function completeWorkflow() {
     maxTxSize: params.maxTxSize
   });
 
-  // Step 6: Calculate genesis UTxOs
-  const genesisUtxos = await Devnet.Genesis.calculateUtxosFromConfigOrThrow(genesisConfig);
+  // Step 6: Calculate genesis UTxOs (returns Core UTxOs)
+  const genesisUtxos = await Genesis.calculateUtxosFromConfig(genesisConfig);
   
   console.log("Genesis UTxOs:", genesisUtxos.length);
   console.log("Initial balance:", genesisUtxos[0]?.assets.lovelace, "lovelace");
 
   // Step 7: Build transaction
-  const receiverAddress =
-    "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae";
+  const receiverAddress = Address.fromBech32(
+    "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae"
+  );
 
   const signBuilder = await client
     .newTx()
@@ -131,7 +131,7 @@ async function completeWorkflow() {
   // Step 11: Query final state
   const finalUtxos = await client.getWalletUtxos();
   const totalBalance = finalUtxos.reduce(
-    (sum, utxo) => sum + Assets.getAsset(utxo.assets, "lovelace"),
+    (sum, utxo) => sum + utxo.assets.lovelace,
     0n
   );
 
@@ -139,8 +139,8 @@ async function completeWorkflow() {
   console.log("Fee paid:", genesisUtxos[0]?.assets.lovelace! - totalBalance - 10_000_000n, "lovelace");
 
   // Step 12: Clean up
-  await Devnet.Cluster.stop(cluster);
-  await Devnet.Cluster.remove(cluster);
+  await Cluster.stop(cluster);
+  await Cluster.remove(cluster);
   console.log("Devnet stopped and removed");
 }
 
@@ -155,9 +155,9 @@ The genesis UTxO calculation provides the initial funds for transaction building
 
 Three key integration points connect devnet to the Evolution SDK:
 
-**Genesis to UTxO**: The `calculateUtxosFromConfigOrThrow` function converts genesis configuration into queryable UTxO objects. These UTxOs can be used as transaction inputs immediately after cluster start.
+**Genesis to UTxO**: The `calculateUtxosFromConfig` function converts genesis configuration into queryable UTxO objects. These UTxOs can be used as transaction inputs immediately after cluster start.
 
-**Critical: Genesis UTxOs and Kupo**: Genesis UTxOs do NOT appear in Kupo's index. Kupo reads chain events starting from the first block, but genesis UTxOs are created in the genesis block itself (block 0), which has no transaction events. You MUST use `calculateUtxosFromConfigOrThrow` to derive genesis UTxOs and explicitly inject them into your transaction builder using the `availableUtxos` parameter. Once you spend a genesis UTxO in a transaction, the resulting outputs WILL be indexed by Kupo and can be queried normally.
+**Critical: Genesis UTxOs and Kupo**: Genesis UTxOs do NOT appear in Kupo's index. Kupo reads chain events starting from the first block, but genesis UTxOs are created in the genesis block itself (block 0), which has no transaction events. You MUST use `calculateUtxosFromConfig` to derive genesis UTxOs and explicitly inject them into your transaction builder using the `availableUtxos` parameter. Once you spend a genesis UTxO in a transaction, the resulting outputs WILL be indexed by Kupo and can be queried normally.
 
 **Provider Configuration**: The client's provider configuration points to the devnet's Kupo and Ogmios services. This enables all blockchain queries (UTxOs, protocol parameters, tip) to target the local network.
 
@@ -168,15 +168,15 @@ Three key integration points connect devnet to the Evolution SDK:
 Not all workflows require a wallet. Query blockchain state using a provider-only client:
 
 ```typescript twoslash
-import { Devnet, DevnetDefault } from "@evolution-sdk/devnet";
-import { createClient } from "@evolution-sdk/evolution";
+import { Cluster, Config, Genesis } from "@evolution-sdk/devnet";
+import { Address, Assets, TransactionHash, createClient } from "@evolution-sdk/evolution";
 
 // Start devnet with funded address
-const cluster = await Devnet.Cluster.make({
+const cluster = await Cluster.make({
   clusterName: "query-example",
   ports: { node: 3001, submit: 3002 },
   shelleyGenesis: {
-    ...DevnetDefault.DEFAULT_SHELLEY_GENESIS,
+    ...Config.DEFAULT_SHELLEY_GENESIS,
     initialFunds: {
       "address_hex_here": 100_000_000_000
     }
@@ -185,7 +185,7 @@ const cluster = await Devnet.Cluster.make({
   ogmios: { enabled: true, port: 1337 }
 });
 
-await Devnet.Cluster.start(cluster);
+await Cluster.start(cluster);
 await new Promise(resolve => setTimeout(resolve, 6000));
 
 // Provider-only client (no wallet configured)
@@ -199,15 +199,17 @@ const providerClient = createClient({
 });
 
 // Query any address on the devnet
-const utxos = await providerClient.getUtxos("addr_test1...");
+const utxos = await providerClient.getUtxos(
+  Address.fromBech32("addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae")
+);
 console.log("UTxOs at address:", utxos.length);
 
 // Query protocol parameters
 const params = await providerClient.getProtocolParameters();
 console.log("Max transaction size:", params.maxTxSize);
 
-await Devnet.Cluster.stop(cluster);
-await Devnet.Cluster.remove(cluster);
+await Cluster.stop(cluster);
+await Cluster.remove(cluster);
 ```
 
 Provider-only clients are ideal for blockchain explorers, monitoring tools, and backend services that query multiple addresses without signing transactions.
@@ -218,15 +220,12 @@ Provider-only clients are ideal for blockchain explorers, monitoring tools, and 
 
 ```typescript twoslash
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
-import { Devnet, DevnetDefault } from "@evolution-sdk/devnet";
-import { Core, createClient, type SigningClient } from "@evolution-sdk/evolution";
-import * as Assets from "@evolution-sdk/evolution/sdk/Assets";
-import type * as UTxO from "@evolution-sdk/evolution/sdk/UTxO";
+import { Cluster, Config } from "@evolution-sdk/devnet";
+import { Address, Assets, TransactionHash, createClient, type SigningClient } from "@evolution-sdk/evolution";
 
 describe("Transaction Tests", () => {
-  let cluster: Devnet.DevNetCluster;
+  let cluster: Cluster.Cluster;
   let client: SigningClient;
-  let genesisUtxos: readonly UTxO.UTxO[];
 
   beforeAll(async () => {
     // Setup devnet for test suite
@@ -237,18 +236,16 @@ describe("Transaction Tests", () => {
       wallet: { type: "seed", mnemonic, accountIndex: 0 }
     });
 
-    const addressHex = Core.Address.toHex(
-      Core.Address.fromBech32(await wallet.address())
-    );
+    const addressHex = Address.toHex(await wallet.address());
 
     const genesisConfig = {
-      ...DevnetDefault.DEFAULT_SHELLEY_GENESIS,
+      ...Config.DEFAULT_SHELLEY_GENESIS,
       slotLength: 0.02, // Fast blocks for quick tests
       epochLength: 50,
       initialFunds: { [addressHex]: 10_000_000_000_000 }
     };
 
-    cluster = await Devnet.Cluster.make({
+    cluster = await Cluster.make({
       clusterName: "test-suite-" + Date.now(),
       ports: { node: 3001, submit: 3002 },
       shelleyGenesis: genesisConfig,
@@ -256,7 +253,7 @@ describe("Transaction Tests", () => {
       ogmios: { enabled: true, port: 1337 }
     });
 
-    await Devnet.Cluster.start(cluster);
+    await Cluster.start(cluster);
     await new Promise(resolve => setTimeout(resolve, 8000));
 
     client = createClient({
@@ -268,25 +265,21 @@ describe("Transaction Tests", () => {
       },
       wallet: { type: "seed", mnemonic, accountIndex: 0 }
     });
-
-    genesisUtxos = await Devnet.Genesis.calculateUtxosFromConfigOrThrow(
-      genesisConfig
-    );
   }, 180_000); // Extended timeout for cluster startup
 
   afterAll(async () => {
-    await Devnet.Cluster.stop(cluster);
-    await Devnet.Cluster.remove(cluster);
+    await Cluster.stop(cluster);
+    await Cluster.remove(cluster);
   }, 60_000);
 
   it("should submit simple payment", async () => {
     const signBuilder = await client
       .newTx()
       .payToAddress({
-        address: "addr_test1...",
+        address: Address.fromBech32("addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae"),
         assets: Assets.fromLovelace(5_000_000n)
       })
-      .build({ availableUtxos: genesisUtxos });
+      .build();
 
     const submitBuilder = await signBuilder.sign();
     const txHash = await submitBuilder.submit();
@@ -296,19 +289,17 @@ describe("Transaction Tests", () => {
   }, 30_000);
 
   it("should handle multiple outputs", async () => {
-    const utxos = await client.getWalletUtxos();
-
     const signBuilder = await client
       .newTx()
       .payToAddress({
-        address: "addr_test1_receiver_1",
+        address: Address.fromBech32("addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae"),
         assets: Assets.fromLovelace(2_000_000n)
       })
       .payToAddress({
-        address: "addr_test1_receiver_2",
+        address: Address.fromBech32("addr_test1qpq6xvp5y4fw0wfgxfqmn78qqagkpv4q7qpqyz8s8x3snp5n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgsc3z7t3"),
         assets: Assets.fromLovelace(3_000_000n)
       })
-      .build({ availableUtxos: utxos });
+      .build();
 
     const submitBuilder = await signBuilder.sign();
     const txHash = await submitBuilder.submit();
@@ -326,9 +317,8 @@ The `beforeAll` setup ensures all tests share the same devnet instance, reducing
 Test multi-party protocols by funding multiple addresses in genesis:
 
 ```typescript twoslash
-import { Devnet, DevnetDefault } from "@evolution-sdk/devnet";
-import { Core, createClient } from "@evolution-sdk/evolution";
-import * as Assets from "@evolution-sdk/evolution/sdk/Assets";
+import { Cluster, Config } from "@evolution-sdk/devnet";
+import { Address, Assets, TransactionHash, createClient } from "@evolution-sdk/evolution";
 
 async function multiWalletExample() {
   // Create two wallets
@@ -350,21 +340,21 @@ async function multiWalletExample() {
     }
   });
 
-  // Get addresses
-  const addr1 = Core.Address.toHex(Core.Address.fromBech32(await wallet1.address()));
-  const addr2 = Core.Address.toHex(Core.Address.fromBech32(await wallet2.address()));
+  // Get addresses as hex for genesis config
+  const addr1Hex = Address.toHex(await wallet1.address());
+  const addr2Hex = Address.toHex(await wallet2.address());
 
 // Fund both in genesis
 const genesisConfig = {
-  ...DevnetDefault.DEFAULT_SHELLEY_GENESIS,
+  ...Config.DEFAULT_SHELLEY_GENESIS,
   slotLength: 0.1,
   initialFunds: {
-    [addr1]: 500_000_000_000,
-    [addr2]: 300_000_000_000
+    [addr1Hex]: 500_000_000_000,
+    [addr2Hex]: 300_000_000_000
   }
 };
 
-const cluster = await Devnet.Cluster.make({
+const cluster = await Cluster.make({
   clusterName: "multi-wallet",
   ports: { node: 3001, submit: 3002 },
   shelleyGenesis: genesisConfig,
@@ -372,7 +362,7 @@ const cluster = await Devnet.Cluster.make({
   ogmios: { enabled: true, port: 1337 }
 });
 
-await Devnet.Cluster.start(cluster);
+await Cluster.start(cluster);
 await new Promise(resolve => setTimeout(resolve, 8000));
 
 // Create connected clients for both wallets
@@ -405,10 +395,6 @@ const client2 = createClient({
 });
 
   // Wallet 1 sends to Wallet 2
-  const utxos1 = await Devnet.Genesis.calculateUtxosFromConfigOrThrow(genesisConfig);
-  const wallet1Address = await wallet1.address();
-  const wallet1Utxo = utxos1.find(u => u.address === wallet1Address)!;
-
   const wallet2Address = await wallet2.address();
   const signBuilder = await client1
     .newTx()
@@ -416,21 +402,23 @@ const client2 = createClient({
       address: wallet2Address,
       assets: Assets.fromLovelace(50_000_000n)
     })
-    .build({ availableUtxos: [wallet1Utxo] });
+    .build();
 
   const txHash = await signBuilder.sign().then(b => b.submit());
   await client1.awaitTx(txHash, 1000);
 
   // Verify Wallet 2 received funds
   const wallet2Utxos = await client2.getWalletUtxos();
-  const receivedUtxo = wallet2Utxos.find(u => u.txHash === txHash);
+  const receivedUtxo = wallet2Utxos.find(
+    u => TransactionHash.toHex(u.transactionId) === TransactionHash.toHex(txHash)
+  );
 
   if (receivedUtxo) {
-    console.log("Wallet 2 received:", Assets.getAsset(receivedUtxo.assets, "lovelace"), "lovelace");
+    console.log("Wallet 2 received:", receivedUtxo.assets.lovelace, "lovelace");
   }
 
-  await Devnet.Cluster.stop(cluster);
-  await Devnet.Cluster.remove(cluster);
+  await Cluster.stop(cluster);
+  await Cluster.remove(cluster);
 }
 ```
 
@@ -441,14 +429,14 @@ This pattern enables testing escrow contracts, multi-signature scenarios, and an
 For interactive development, start devnet once and keep it running:
 
 ```typescript twoslash
-import { Devnet, DevnetDefault } from "@evolution-sdk/devnet";
+import { Cluster, Config, Genesis } from "@evolution-sdk/devnet";
 
 async function startDevSession() {
-  const cluster = await Devnet.Cluster.make({
+  const cluster = await Cluster.make({
     clusterName: "dev-session",
     ports: { node: 3001, submit: 3002 },
     shelleyGenesis: {
-      ...DevnetDefault.DEFAULT_SHELLEY_GENESIS,
+      ...Config.DEFAULT_SHELLEY_GENESIS,
       slotLength: 0.1,
       initialFunds: {
         "your_address_hex_here": 1_000_000_000_000
@@ -458,7 +446,7 @@ async function startDevSession() {
     ogmios: { enabled: true, port: 1337, logLevel: "info" }
   });
 
-  await Devnet.Cluster.start(cluster);
+  await Cluster.start(cluster);
 
   console.log("\n✓ Devnet running");
   console.log("  Ogmios: http://localhost:1337");
@@ -469,8 +457,8 @@ async function startDevSession() {
   // Graceful shutdown
   process.on("SIGINT", async () => {
     console.log("\nStopping devnet...");
-    await Devnet.Cluster.stop(cluster);
-    await Devnet.Cluster.remove(cluster);
+    await Cluster.stop(cluster);
+    await Cluster.remove(cluster);
     console.log("✓ Devnet stopped\n");
     process.exit(0);
   });
@@ -488,7 +476,7 @@ Run this script to start a persistent devnet for manual testing, dApp developmen
 
 **"Cannot connect to provider"**: Ensure sufficient wait time after `Cluster.start()`. Kupo and Ogmios need 6-8 seconds to initialize completely. Increase wait time for slower systems.
 
-**"UTxO not found"**: Remember that genesis UTxOs are NOT indexed by Kupo. Always use `calculateUtxosFromConfigOrThrow` and provide them via `availableUtxos` parameter when building your first transaction. After spending genesis UTxOs, subsequent outputs will be indexed normally.
+**"UTxO not found"**: Remember that genesis UTxOs are NOT indexed by Kupo. Always use `calculateUtxosFromConfig` and provide them via `availableUtxos` parameter when building your first transaction. After spending genesis UTxOs, subsequent outputs will be indexed normally.
 
 **"Transaction submission failed"**: Verify network magic matches between genesis configuration and client. Mismatched magic causes address validation failures.
 

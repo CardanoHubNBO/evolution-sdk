@@ -1,33 +1,42 @@
 // Effect-TS imports
-import { Effect, Ref, Schema } from "effect"
-import * as Array from "effect/Array"
+import { Effect, Ref } from "effect"
+import type * as Array from "effect/Array"
 
 // Core imports
-import * as CoreAddress from "../../core/Address.js"
-import * as AddressEras from "../../core/AddressEras.js"
-import * as Bytes32 from "../../core/Bytes32.js"
-import * as PlutusData from "../../core/Data.js"
-import * as DatumOption from "../../core/DatumOption.js"
-import * as Ed25519Signature from "../../core/Ed25519Signature.js"
-import type * as PlutusV1 from "../../core/PlutusV1.js"
-import type * as PlutusV2 from "../../core/PlutusV2.js"
-import type * as PlutusV3 from "../../core/PlutusV3.js"
-import * as Redeemer from "../../core/Redeemer.js"
-import * as Transaction from "../../core/Transaction.js"
-import * as TransactionBody from "../../core/TransactionBody.js"
-import * as TransactionHash from "../../core/TransactionHash.js"
-import * as TransactionInput from "../../core/TransactionInput.js"
-import * as TransactionWitnessSet from "../../core/TransactionWitnessSet.js"
-import * as TxOut from "../../core/TxOut.js"
-import * as VKey from "../../core/VKey.js"
-// SDK imports
-import * as Address from "../Address.js"
-import * as Assets from "../Assets.js"
-import type * as Datum from "../Datum.js"
-import * as UTxO from "../UTxO.js"
+import * as CoreAddress from "../../Address.js"
+import * as CoreAssets from "../../Assets/index.js"
+import * as Bytes from "../../Bytes.js"
+import type * as Certificate from "../../Certificate.js"
+import * as CostModel from "../../CostModel.js"
+import type * as PlutusData from "../../Data.js"
+import type * as DatumOption from "../../DatumOption.js"
+import * as Ed25519Signature from "../../Ed25519Signature.js"
+import type * as KeyHash from "../../KeyHash.js"
+import * as NativeScripts from "../../NativeScripts.js"
+import type * as PlutusV1 from "../../PlutusV1.js"
+import type * as PlutusV2 from "../../PlutusV2.js"
+import type * as PlutusV3 from "../../PlutusV3.js"
+import * as PolicyId from "../../PolicyId.js"
+import * as Redeemer from "../../Redeemer.js"
+import type * as RewardAccount from "../../RewardAccount.js"
+import * as CoreScript from "../../Script.js"
+import * as ScriptDataHash from "../../ScriptDataHash.js"
+import * as ScriptRef from "../../ScriptRef.js"
+import * as Time from "../../Time/index.js"
+import * as Transaction from "../../Transaction.js"
+import * as TransactionBody from "../../TransactionBody.js"
+import * as TransactionHash from "../../TransactionHash.js"
+import * as TransactionInput from "../../TransactionInput.js"
+import * as TransactionWitnessSet from "../../TransactionWitnessSet.js"
+import * as TxOut from "../../TxOut.js"
+import { hashAuxiliaryData, hashScriptData } from "../../utils/Hash.js"
+import * as CoreUTxO from "../../UTxO.js"
+import * as VKey from "../../VKey.js"
+import * as Withdrawals from "../../Withdrawals.js"
 // Internal imports
+import { voterToKey } from "./phases/utils.js"
 import type { UnfrackOptions } from "./TransactionBuilder.js"
-import { TransactionBuilderError, TxContext } from "./TransactionBuilder.js"
+import { BuildOptionsTag, TransactionBuilderError, TxBuilderConfigTag, TxContext } from "./TransactionBuilder.js"
 import * as Unfrack from "./Unfrack.js"
 
 // ============================================================================
@@ -52,6 +61,17 @@ import * as Unfrack from "./Unfrack.js"
 
 /**
  * Check if an address is a script address (payment credential is ScriptHash).
+ * Works with Core Address type.
+ *
+ * @since 2.0.0
+ * @category helpers
+ */
+export const isScriptAddressCore = (address: CoreAddress.Address): boolean => {
+  return address.paymentCredential?._tag === "ScriptHash"
+}
+
+/**
+ * Check if an address string is a script address (payment credential is ScriptHash).
  * Parses the address to extract its structure and checks the payment credential type.
  *
  * @since 2.0.0
@@ -61,7 +81,7 @@ export const isScriptAddress = (address: string): Effect.Effect<boolean, Transac
   Effect.gen(function* () {
     // Parse address to structure
     const addressStructure = yield* Effect.try({
-      try: () => Address.toCoreAddress(address),
+      try: () => CoreAddress.fromBech32(address),
       catch: (error) =>
         new TransactionBuilderError({
           message: `Failed to parse address: ${address}`,
@@ -80,14 +100,14 @@ export const isScriptAddress = (address: string): Effect.Effect<boolean, Transac
  * @category helpers
  */
 export const filterScriptUtxos = (
-  utxos: ReadonlyArray<UTxO.UTxO>
-): Effect.Effect<ReadonlyArray<UTxO.UTxO>, TransactionBuilderError> =>
+  utxos: ReadonlyArray<CoreUTxO.UTxO>
+): Effect.Effect<ReadonlyArray<CoreUTxO.UTxO>, TransactionBuilderError> =>
   Effect.gen(function* () {
-    const scriptUtxos: Array<UTxO.UTxO> = []
+    const scriptUtxos: Array<CoreUTxO.UTxO> = []
 
     for (const utxo of utxos) {
-      const isScript = yield* isScriptAddress(utxo.address)
-      if (isScript) {
+      // Core UTxO has address as Address class, check directly
+      if (isScriptAddressCore(utxo.address)) {
         scriptUtxos.push(utxo)
       }
     }
@@ -105,48 +125,55 @@ export const filterScriptUtxos = (
  * @since 2.0.0
  * @category helpers
  */
-export const calculateTotalAssets = (utxos: ReadonlyArray<UTxO.UTxO> | Set<UTxO.UTxO>): Assets.Assets => {
-  const utxoArray = (Array.isArray(utxos) ? utxos : globalThis.Array.from(utxos)) as ReadonlyArray<UTxO.UTxO>
-  return utxoArray.reduce((total: Assets.Assets, utxo: UTxO.UTxO) => Assets.add(total, utxo.assets), Assets.empty())
+export const calculateTotalAssets = (utxos: ReadonlyArray<CoreUTxO.UTxO> | Set<CoreUTxO.UTxO>): CoreAssets.Assets => {
+  const utxoArray = (
+    globalThis.Array.isArray(utxos) ? utxos : globalThis.Array.from(utxos)
+  ) as ReadonlyArray<CoreUTxO.UTxO>
+  return utxoArray.reduce(
+    (total: CoreAssets.Assets, utxo: CoreUTxO.UTxO) => CoreAssets.merge(total, utxo.assets),
+    CoreAssets.zero
+  )
 }
 
 /**
  * Calculate reference script fees using tiered pricing.
- * 
+ *
  * Reference scripts stored on-chain incur additional fees based on their size:
  * - First 25KB:  15 lovelace/byte
  * - Next 25KB:   25 lovelace/byte
  * - Next 150KB: 100 lovelace/byte
  * - Maximum: 200KB total
- * 
+ *
  * @param referenceInputs - UTxOs containing reference scripts
  * @returns Total reference script fee in lovelace
- * 
+ *
  * @since 2.0.0
  * @category helpers
  */
 export const calculateReferenceScriptFee = (
-  referenceInputs: ReadonlyArray<UTxO.UTxO>
+  referenceInputs: ReadonlyArray<CoreUTxO.UTxO>
 ): Effect.Effect<bigint, TransactionBuilderError> =>
   Effect.gen(function* () {
-    // Calculate total reference script size in bytes
+    // Calculate total reference script size in bytes (both native and Plutus)
+    // Per ADR 2024-08-14_009: "Native scripts that are used as reference scripts also contribute their size to this calculation"
     let totalScriptSize = 0
-    
+
     for (const utxo of referenceInputs) {
       if (utxo.scriptRef) {
-        // Get script CBOR bytes length
-        // Script is stored as CBOR hex string, convert to bytes
-        const scriptHex = utxo.scriptRef.script // Script type has 'script' property with CBOR hex
-        const scriptBytes = scriptHex.length / 2 // Hex string is 2 chars per byte
+        const scriptBytes = CoreScript.toCBOR(utxo.scriptRef).length
         totalScriptSize += scriptBytes
+        const scriptType = utxo.scriptRef._tag === "NativeScript" ? "Native" : "Plutus"
+        yield* Effect.logDebug(`[RefScriptFee] ${scriptType} script in ref input: ${scriptBytes} bytes`)
       }
     }
-    
-    // No reference scripts = no fee
+
+    // No reference scripts = no tiered fee
     if (totalScriptSize === 0) {
       return 0n
     }
-    
+
+    yield* Effect.logDebug(`[RefScriptFee] Total reference script size: ${totalScriptSize} bytes`)
+
     // Check maximum size limit (200KB)
     if (totalScriptSize > 200_000) {
       return yield* Effect.fail(
@@ -155,154 +182,111 @@ export const calculateReferenceScriptFee = (
         })
       )
     }
-    
-    // Calculate tiered fees
+
+    // Calculate tiered fees for all reference scripts
     let fee = 0n
     let remainingSize = totalScriptSize
     let tierIndex = 0
     const tierPrices = [15, 25, 100] // lovelace per byte for each tier
     const tierSize = 25_000 // 25KB per tier
-    
+
     while (remainingSize > 0 && tierIndex < 3) {
       const bytesInThisTier = Math.min(remainingSize, tierSize)
       const tierFee = BigInt(Math.ceil(bytesInThisTier * tierPrices[tierIndex]!))
       fee += tierFee
-      
+      yield* Effect.logDebug(
+        `[RefScriptFee] Tier ${tierIndex + 1}: ${bytesInThisTier} bytes × ${tierPrices[tierIndex]} lovelace/byte = ${tierFee} lovelace`
+      )
+
       remainingSize -= tierSize
       tierIndex++
     }
-    
+
+    yield* Effect.logDebug(`[RefScriptFee] Total tiered fee (Plutus only): ${fee} lovelace`)
+
     return fee
   })
 
-// ============================================================================
-// Helper Functions - Output Construction
-// ============================================================================
+    // ============================================================================
+    // Helper Functions - Output Construction
+    // ============================================================================
+
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new TransactionBuilderError({
+            message: `Failed to parse datum: ${error.message}`,
+            cause: error
+          })
+      )
+    )
 
 /**
- * Convert SDK Datum to core DatumOption.
- * Parses CBOR hex strings for inline datums and hashes for datum references.
+ * Create a TransactionOutput from user-friendly parameters.
+ * Uses Core types directly.
  *
- * @since 2.0.0
- * @category helpers
- */
-export const makeDatumOption = (datum: Datum.Datum): Effect.Effect<DatumOption.DatumOption, TransactionBuilderError> =>
-  Effect.gen(function* () {
-    if (datum.type === "inlineDatum") {
-      // Parse PlutusData from CBOR hex using Schema
-      const plutusData = yield* Schema.decodeUnknown(PlutusData.FromCBORHex())(datum.inline)
-      return new DatumOption.InlineDatum({ data: plutusData })
-    }
-
-    if (datum.type === "datumHash") {
-      // Parse datum hash from hex string to Uint8Array using Schema
-      const hashBytes = yield* Schema.decodeUnknown(Bytes32.BytesFromHex)(datum.hash)
-      return new DatumOption.DatumHash({ hash: hashBytes })
-    }
-
-    return yield* Effect.fail(
-      new TransactionBuilderError({
-        message: `Unknown datum type: ${(datum as any).type}`
-      })
-    )
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: `Failed to parse datum: ${JSON.stringify(datum)}`,
-          cause: error
-        })
-    )
-  )
-
-/**
- * Create a TxOutput from user-friendly parameters.
- * Stays in SDK types for easier manipulation (merging, etc).
- *
- * TxOutput represents an output being created in a transaction - it doesn't have
- * txHash/outputIndex yet since the transaction hasn't been submitted.
+ * TransactionOutput represents an output being created in a transaction.
  *
  * @since 2.0.0
  * @category helpers
  */
 export const makeTxOutput = (params: {
-  address: string
-  assets: Assets.Assets
-  datum?: Datum.Datum
-  scriptRef?: any // TODO: Add ScriptRef type
-}): Effect.Effect<UTxO.TxOutput, TransactionBuilderError> =>
+  address: CoreAddress.Address
+  assets: CoreAssets.Assets
+  datum?: DatumOption.DatumOption
+  scriptRef?: CoreScript.Script
+}): Effect.Effect<TxOut.TransactionOutput, never> =>
   Effect.gen(function* () {
-    // Validate address format using Schema (will fail if invalid bech32)
-    yield* Schema.decodeUnknown(AddressEras.FromBech32)(params.address)
+    // Convert Script to ScriptRef for CBOR encoding if provided
+    const scriptRefEncoded = params.scriptRef
+      ? new ScriptRef.ScriptRef({ bytes: CoreScript.toCBOR(params.scriptRef) })
+      : undefined
 
-    // Create SDK TxOutput (no txHash/outputIndex until transaction is submitted)
-    const output: UTxO.TxOutput = {
+    // Create Core TransactionOutput directly with core types
+    const output = new TxOut.TransactionOutput({
       address: params.address,
       assets: params.assets,
       datumOption: params.datum,
-      scriptRef: params.scriptRef
-    }
+      scriptRef: scriptRefEncoded
+    })
 
     return output
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: `Failed to create TxOutput for address: ${params.address}`,
-          cause: error
-        })
-    )
-  )
+  })
 
 /**
- * Convert SDK TxOutput to core TransactionOutput.
+ * Convert parameters to core TransactionOutput.
  * This is an internal conversion function used during transaction assembly.
- * Converts SDK types (Assets, Datum) to core CML types (Value, DatumOption).
+ * Now uses Core types directly.
  *
  * @since 2.0.0
  * @category helpers
  * @internal
  */
 export const txOutputToTransactionOutput = (params: {
-  address: string
-  assets: Assets.Assets
-  datum?: Datum.Datum
-  scriptRef?: any // TODO: Add ScriptRef type
-}): Effect.Effect<TxOut.TransactionOutput, TransactionBuilderError> =>
+  address: CoreAddress.Address
+  assets: CoreAssets.Assets
+  datum?: DatumOption.DatumOption
+  scriptRef?: CoreScript.Script
+}): Effect.Effect<TxOut.TransactionOutput, never> =>
   Effect.gen(function* () {
-    // Parse address from bech32 string to core Address type using Schema
-    const address = yield* Schema.decodeUnknown(CoreAddress.FromBech32)(params.address)
+    // Convert Script to ScriptRef for CBOR encoding if provided
+    const scriptRefEncoded = params.scriptRef
+      ? new ScriptRef.ScriptRef({ bytes: CoreScript.toCBOR(params.scriptRef) })
+      : undefined
 
-    // Convert SDK Assets to core Assets directly
-    const coreAssets = Assets.toCoreAssets(params.assets)
-
-    // Convert datum if provided
-    let datumOption: DatumOption.DatumOption | undefined
-    if (params.datum) {
-      datumOption = yield* makeDatumOption(params.datum)
-    }
-
-    // Create TransactionOutput (unified format with assets)
+    // Create TransactionOutput directly with core types
     const output = new TxOut.TransactionOutput({
-      address,
-      assets: coreAssets,
-      datumOption,
-      scriptRef: params.scriptRef
+      address: params.address,
+      assets: params.assets,
+      datumOption: params.datum,
+      scriptRef: scriptRefEncoded
     })
 
     return output
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: `Failed to create transaction output for address: ${params.address}`,
-          cause: error
-        })
-    )
-  )
+  })
 
 /**
- * Merge additional assets into an existing UTxO (output).
+ * Merge additional assets into an existing UTxO.
  * Creates a new UTxO with combined assets from the original UTxO and additional assets.
  *
  * Use case: Draining wallet by merging leftover into an existing payment output.
@@ -311,22 +295,22 @@ export const txOutputToTransactionOutput = (params: {
  * @category helpers
  */
 export const mergeAssetsIntoUTxO = (
-  utxo: UTxO.UTxO,
-  additionalAssets: Assets.Assets
-): Effect.Effect<UTxO.UTxO, TransactionBuilderError> =>
+  utxo: CoreUTxO.UTxO,
+  additionalAssets: CoreAssets.Assets
+): Effect.Effect<CoreUTxO.UTxO, never> =>
   Effect.gen(function* () {
-    // Use UTxO.addAssets helper to merge assets
-    const mergedUTxO = UTxO.addAssets(utxo, additionalAssets)
-    return mergedUTxO
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: "Failed to merge assets into UTxO",
-          cause: error
-        })
-    )
-  )
+    // Merge assets using Core Assets helper
+    const mergedAssets = CoreAssets.merge(utxo.assets, additionalAssets)
+    // Create new UTxO with merged assets
+    return new CoreUTxO.UTxO({
+      transactionId: utxo.transactionId,
+      index: utxo.index,
+      address: utxo.address,
+      assets: mergedAssets,
+      datumOption: utxo.datumOption,
+      scriptRef: utxo.scriptRef
+    })
+  })
 
 /**
  * Merge additional assets into an existing TransactionOutput.
@@ -334,45 +318,26 @@ export const mergeAssetsIntoUTxO = (
  *
  * Use case: Draining wallet by merging leftover into an existing payment output.
  *
- * @deprecated Use mergeAssetsIntoUTxO instead. This function works with core types and will be removed.
- *
  * @since 2.0.0
  * @category helpers
  */
 export const mergeAssetsIntoOutput = (
   output: TxOut.TransactionOutput,
-  additionalAssets: Assets.Assets
-): Effect.Effect<TxOut.TransactionOutput, TransactionBuilderError> =>
+  additionalAssets: CoreAssets.Assets
+): Effect.Effect<TxOut.TransactionOutput, never> =>
   Effect.gen(function* () {
-    // Extract current assets from output (core Assets)
-    const currentAssets = output.assets
-
-    // Convert core Assets to SDK assets
-    const sdkCurrentAssets = Assets.fromCoreAssets(currentAssets)
-
-    // Merge SDK assets
-    const mergedSDKAssets = Assets.add(sdkCurrentAssets, additionalAssets)
-
-    // Convert merged SDK assets back to core Assets
-    const mergedCoreAssets = Assets.toCoreAssets(mergedSDKAssets)
+    // Merge assets using Core Assets helper
+    const mergedAssets = CoreAssets.merge(output.assets, additionalAssets)
 
     // Create new output with merged assets, preserving optional fields
     const newOutput = new TxOut.TransactionOutput({
       address: output.address,
-      assets: mergedCoreAssets,
+      assets: mergedAssets,
       datumOption: output.datumOption,
       scriptRef: output.scriptRef
     })
     return newOutput
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: "Failed to merge assets into output",
-          cause: error
-        })
-    )
-  )
+  })
 
 // ============================================================================
 // Transaction Assembly
@@ -381,26 +346,23 @@ export const mergeAssetsIntoOutput = (
 /**
  * Convert an array of UTxOs to an array of TransactionInputs.
  * Inputs are sorted by txHash then outputIndex for deterministic ordering.
- * Converts SDK types (UTxO.UTxO) to core types (TransactionInput).
+ * Uses Core UTxO types directly.
  *
  * @since 2.0.0
  * @category assembly
  */
 export const buildTransactionInputs = (
-  utxos: ReadonlyArray<UTxO.UTxO>
-): Effect.Effect<ReadonlyArray<TransactionInput.TransactionInput>, TransactionBuilderError> =>
+  utxos: ReadonlyArray<CoreUTxO.UTxO>
+): Effect.Effect<ReadonlyArray<TransactionInput.TransactionInput>, never> =>
   Effect.gen(function* () {
-    // Convert each UTxO to TransactionInput
+    // Convert each Core UTxO to TransactionInput
     const inputs: Array<TransactionInput.TransactionInput> = []
 
     for (const utxo of utxos) {
-      // Parse transaction hash from hex string
-      const txHash = yield* Schema.decodeUnknown(TransactionHash.FromHex)(utxo.txHash)
-
-      // Create TransactionInput
+      // Create TransactionInput directly from Core UTxO fields
       const input = new TransactionInput.TransactionInput({
-        transactionId: txHash,
-        index: BigInt(utxo.outputIndex)
+        transactionId: utxo.transactionId,
+        index: utxo.index
       })
 
       inputs.push(input)
@@ -424,21 +386,13 @@ export const buildTransactionInputs = (
     })
 
     return inputs
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new TransactionBuilderError({
-          message: "Failed to build transaction inputs",
-          cause: error
-        })
-    )
-  )
+  })
 
 /**
  * Assemble a Transaction from inputs, outputs, and calculated fee.
  * Creates TransactionBody with all required fields.
  *
- * This is where SDK UTxO outputs are converted to core TransactionOutputs.
+ * Uses Core TransactionOutput directly.
  *
  * This is minimal assembly with accurate fee:
  * - Build witness set with redeemers and signatures (Step 4 - future)
@@ -450,29 +404,21 @@ export const buildTransactionInputs = (
  */
 export const assembleTransaction = (
   inputs: ReadonlyArray<TransactionInput.TransactionInput>,
-  outputs: ReadonlyArray<UTxO.TxOutput>,
+  outputs: ReadonlyArray<TxOut.TransactionOutput>,
   fee: bigint
-): Effect.Effect<Transaction.Transaction, TransactionBuilderError, TxContext> =>
+): Effect.Effect<Transaction.Transaction, TransactionBuilderError, TxContext | TxBuilderConfigTag | BuildOptionsTag> =>
   Effect.gen(function* () {
     // Get state ref to access scripts and redeemers
     const stateRef = yield* TxContext
     const state = yield* Ref.get(stateRef)
 
     yield* Effect.logDebug(`[Assembly] Building transaction with ${inputs.length} inputs, ${outputs.length} outputs`)
+    yield* Effect.logDebug(`[Assembly] Reference inputs in state: ${state.referenceInputs.length}`)
     yield* Effect.logDebug(`[Assembly] Scripts in state: ${state.scripts.size}`)
     yield* Effect.logDebug(`[Assembly] Redeemers in state: ${state.redeemers.size}`)
 
-    // Convert SDK TxOutput outputs to core TransactionOutputs
-    const transactionOutputs: Array<TxOut.TransactionOutput> = yield* Effect.all(
-      outputs.map((output) =>
-        txOutputToTransactionOutput({
-          address: output.address,
-          assets: output.assets,
-          datum: output.datumOption,
-          scriptRef: output.scriptRef
-        })
-      )
-    )
+    // Outputs are already Core TransactionOutputs
+    const transactionOutputs = outputs as Array<TxOut.TransactionOutput>
 
     // Build collateral inputs if present
     let collateralInputs: Array.NonEmptyReadonlyArray<TransactionInput.TransactionInput> | undefined
@@ -486,23 +432,17 @@ export const assembleTransaction = (
       )
 
       // Collateral phase guarantees at least one input for script transactions
-      collateralInputs = (yield* buildTransactionInputs(state.collateral.inputs)) as Array.NonEmptyReadonlyArray<TransactionInput.TransactionInput>
+      collateralInputs = (yield* buildTransactionInputs(
+        state.collateral.inputs
+      )) as Array.NonEmptyReadonlyArray<TransactionInput.TransactionInput>
       totalCollateral = state.collateral.totalAmount
 
-      // Collateral return is only present if there are leftover assets
+      // Collateral return is already a Core TransactionOutput
       if (state.collateral.returnOutput) {
         yield* Effect.logDebug(
-          `[Assembly] Collateral return assets: ${Object.keys(state.collateral.returnOutput.assets).length} keys`
+          `[Assembly] Collateral return lovelace: ${state.collateral.returnOutput.assets.lovelace}`
         )
-        collateralReturn = yield* txOutputToTransactionOutput({
-          address: state.collateral.returnOutput.address,
-          assets: state.collateral.returnOutput.assets,
-          datum: state.collateral.returnOutput.datumOption,
-          scriptRef: state.collateral.returnOutput.scriptRef
-        })
-        yield* Effect.logDebug(
-          `[Assembly] Collateral return TransactionOutput lovelace: ${collateralReturn.assets.lovelace}`
-        )
+        collateralReturn = state.collateral.returnOutput
       }
     }
 
@@ -514,39 +454,11 @@ export const assembleTransaction = (
       const refInputs = yield* buildTransactionInputs(state.referenceInputs)
       referenceInputs = refInputs as readonly [
         TransactionInput.TransactionInput,
-        ...Array<TransactionInput.TransactionInput>,
+        ...Array<TransactionInput.TransactionInput>
       ]
     }
 
-    // Create TransactionBody with calculated fee
-    const body = new TransactionBody.TransactionBody({
-      inputs: inputs as Array<TransactionInput.TransactionInput>,
-      outputs: transactionOutputs,
-      fee, // Now using actual calculated fee, not placeholder
-      collateralInputs, // Collateral inputs from Collateral phase
-      collateralReturn, // Collateral return output from Collateral phase
-      totalCollateral, // Total collateral amount from Collateral phase
-      referenceInputs // Reference inputs for reading on-chain data (undefined if none)
-      // Optional fields omitted for now:
-      // - ttl: will be set if setValidityRange is called
-      // - certificates: will be set if certificate operations added
-      // - withdrawals: will be set if withdrawal operations added
-      // - auxiliaryDataHash: will be set if metadata added
-      // - validityIntervalStart: will be set if setValidityRange is called
-      // - mint: will be set if mint/burn operations added
-      // - scriptDataHash: will be calculated when building witness set
-      // - collateralInputs: will be set during witness building
-      // - requiredSigners: will be set if addSigner is called
-      // - networkId: will be set from config
-      // - collateralReturn: will be calculated during witness building
-      // - totalCollateral: will be calculated during witness building
-      // - votingProcedures: N/A for transaction building
-      // - proposalProcedures: N/A for transaction building
-      // - currentTreasuryValue: N/A for transaction building
-      // - donation: N/A for transaction building
-    })
-
-    // Populate witness set with scripts and redeemers from state
+    // Populate witness set with scripts from state
     const plutusV1Scripts: Array<PlutusV1.PlutusV1> = []
     const plutusV2Scripts: Array<PlutusV2.PlutusV2> = []
     const plutusV3Scripts: Array<PlutusV3.PlutusV3> = []
@@ -558,13 +470,13 @@ export const assembleTransaction = (
 
       switch (coreScript._tag) {
         case "PlutusV1":
-          plutusV1Scripts.push(coreScript) // Push whole script object, not just bytes
+          plutusV1Scripts.push(coreScript)
           break
         case "PlutusV2":
-          plutusV2Scripts.push(coreScript) // Push whole script object, not just bytes
+          plutusV2Scripts.push(coreScript)
           break
         case "PlutusV3":
-          plutusV3Scripts.push(coreScript) // Push whole script object, not just bytes
+          plutusV3Scripts.push(coreScript)
           break
         case "NativeScript":
           nativeScripts.push(coreScript)
@@ -572,7 +484,7 @@ export const assembleTransaction = (
       }
     }
 
-    // Build redeemers array from state
+    // Build redeemers array from state FIRST (needed for scriptDataHash)
     const redeemers: Array<Redeemer.Redeemer> = []
 
     // Create a mapping from UTxO reference (txHash#outputIndex) to input index
@@ -588,19 +500,122 @@ export const assembleTransaction = (
     yield* Effect.logDebug(`[Assembly] Input index map has ${inputIndexMap.size} entries`)
     yield* Effect.logDebug(`[Assembly] Redeemer map keys: ${globalThis.Array.from(state.redeemers.keys()).join(", ")}`)
 
-    // Build redeemers with correct indices
-    for (const [key, redeemerData] of state.redeemers) {
-      yield* Effect.logDebug(`[Assembly] Processing redeemer for key: ${key}`)
+    // Create a mapping from PolicyId hex to mint index (sorted order)
+    const mintIndexMap = new Map<string, number>()
+    if (state.mint && state.mint.map.size > 0) {
+      // Get sorted policy IDs (Cardano redeemer indices require sorted order)
+      const sortedPolicyIds = globalThis.Array.from(state.mint.map.keys())
+        .map((pid) => PolicyId.toHex(pid))
+        .sort()
 
-      // Find the index of this input
-      const inputIndex = inputIndexMap.get(key)
-      if (inputIndex === undefined) {
-        yield* Effect.logWarning(`[Assembly] Could not find input index for redeemer key: ${key}`)
-        continue
+      for (let i = 0; i < sortedPolicyIds.length; i++) {
+        mintIndexMap.set(sortedPolicyIds[i]!, i)
+        yield* Effect.logDebug(`[Assembly] Mint policy ${i}: ${sortedPolicyIds[i]}`)
       }
+    }
 
-      // Parse the redeemer data from CBOR hex
-      const plutusData = PlutusData.fromCBORHex(redeemerData.data)
+    // Build redeemers with correct indices
+    // For cert/reward redeemers, we need to find their index in the certificates/withdrawals arrays
+    // Keys are stored as `cert:{hex}` and `reward:{hex}` in state.redeemers
+
+    for (const [key, redeemerData] of state.redeemers) {
+      yield* Effect.logDebug(`[Assembly] Processing redeemer for key: ${key}, tag: ${redeemerData.tag}`)
+
+      let redeemerIndex: number | undefined
+
+      if (redeemerData.tag === "mint") {
+        // For mint redeemers, look up in mint index map
+        redeemerIndex = mintIndexMap.get(key)
+        if (redeemerIndex === undefined) {
+          yield* Effect.logWarning(`[Assembly] Could not find mint index for policy: ${key}`)
+          continue
+        }
+      } else if (redeemerData.tag === "cert") {
+        // For cert redeemers, find matching certificate by credential hash
+        // Key format: `cert:{credentialHex}`
+        const credentialHex = key.slice(5) // Remove "cert:" prefix
+        for (let i = 0; i < state.certificates.length; i++) {
+          const cert = state.certificates[i]!
+          // Check stakeCredential (for stake-related certs)
+          if ("stakeCredential" in cert && cert.stakeCredential) {
+            const certCredHex = Bytes.toHex((cert.stakeCredential as { hash: Uint8Array }).hash)
+            if (certCredHex === credentialHex) {
+              redeemerIndex = i
+              break
+            }
+          }
+          // Check drepCredential (for DRep-related certs: RegDrepCert, UnregDrepCert, UpdateDrepCert)
+          if ("drepCredential" in cert && cert.drepCredential) {
+            const certCredHex = Bytes.toHex((cert.drepCredential as { hash: Uint8Array }).hash)
+            if (certCredHex === credentialHex) {
+              redeemerIndex = i
+              break
+            }
+          }
+        }
+        if (redeemerIndex === undefined) {
+          yield* Effect.logWarning(`[Assembly] Could not find cert index for key: ${key}`)
+          continue
+        }
+      } else if (redeemerData.tag === "reward") {
+        // For reward redeemers, find matching withdrawal by credential hash (sorted order)
+        // Key format: `reward:{credentialHex}`
+        const credentialHex = key.slice(7) // Remove "reward:" prefix
+        // Withdrawals must be in sorted order for redeemer indices
+        const sortedWithdrawals = globalThis.Array.from(state.withdrawals.entries()).sort((a, b) => {
+          const aHex = Bytes.toHex(a[0].stakeCredential.hash)
+          const bHex = Bytes.toHex(b[0].stakeCredential.hash)
+          return aHex.localeCompare(bHex)
+        })
+        for (let i = 0; i < sortedWithdrawals.length; i++) {
+          const [rewardAccount] = sortedWithdrawals[i]!
+          const rewardCredHex = Bytes.toHex(rewardAccount.stakeCredential.hash)
+          if (rewardCredHex === credentialHex) {
+            redeemerIndex = i
+            break
+          }
+        }
+        if (redeemerIndex === undefined) {
+          yield* Effect.logWarning(`[Assembly] Could not find withdrawal index for key: ${key}`)
+          continue
+        }
+      } else if (redeemerData.tag === "vote") {
+        // For vote redeemers, find matching voter in votingProcedures (sorted order)
+        // Key format: `drep:{credentialHex}` | `cc:{credentialHex}` | `pool:{poolKeyHashHex}`
+
+        if (!state.votingProcedures) {
+          yield* Effect.logWarning(`[Assembly] Vote redeemer found but no votingProcedures in state`)
+          continue
+        }
+
+        // Build sorted voter keys from votingProcedures using shared utility
+        const sortedVoterKeys: Array<string> = []
+        for (const voter of state.votingProcedures.procedures.keys()) {
+          sortedVoterKeys.push(voterToKey(voter))
+        }
+
+        // Sort keys lexicographically (as per Cardano ledger rules)
+        sortedVoterKeys.sort()
+
+        // Find the index of our voter key
+        for (let i = 0; i < sortedVoterKeys.length; i++) {
+          if (sortedVoterKeys[i] === key) {
+            redeemerIndex = i
+            break
+          }
+        }
+        if (redeemerIndex === undefined) {
+          yield* Effect.logWarning(`[Assembly] Could not find voter index for key: ${key}`)
+          continue
+        }
+      } else {
+        // For spend redeemers, look up in input index map
+        redeemerIndex = inputIndexMap.get(key)
+        if (redeemerIndex === undefined) {
+          yield* Effect.logWarning(`[Assembly] Could not find input index for redeemer key: ${key}`)
+          continue
+        }
+      }
 
       yield* Effect.logDebug(
         `[Assembly] Redeemer exUnits before creating: mem=${redeemerData.exUnits?.mem ?? 0n}, steps=${redeemerData.exUnits?.steps ?? 0n}`
@@ -609,8 +624,8 @@ export const assembleTransaction = (
       // Create proper Redeemer object
       const redeemer = new Redeemer.Redeemer({
         tag: redeemerData.tag, // "spend", "mint", "cert", or "reward"
-        index: BigInt(inputIndex), // Use actual input index
-        data: plutusData,
+        index: BigInt(redeemerIndex), // Use actual redeemer index
+        data: redeemerData.data,
         exUnits: redeemerData.exUnits
           ? new Redeemer.ExUnits({ mem: redeemerData.exUnits.mem, steps: redeemerData.exUnits.steps })
           : new Redeemer.ExUnits({ mem: 0n, steps: 0n }) // will be updated by script evaluation
@@ -624,19 +639,173 @@ export const assembleTransaction = (
     }
 
     // Extract plutus data (datums) from selected UTxOs
+    // NOTE: Only datum hashes need to be resolved in the witness set's plutusData field.
+    // Inline datums (Babbage era feature) are already embedded in the UTxO output
+    // and should NOT be included in the witness set - doing so causes "extraneous datums" error.
     const plutusDataArray: Array<PlutusData.Data> = []
     for (const utxo of state.selectedUtxos) {
-      if (utxo.datumOption?.type === "inlineDatum") {
-        const datum = yield* Schema.decode(PlutusData.FromCBORHex())(utxo.datumOption.inline)
-        plutusDataArray.push(datum)
-        yield* Effect.logDebug(`[Assembly] Extracted inline datum from UTxO`)
+      if (utxo.datumOption?._tag === "DatumHash") {
+        // For datum hash, we need to resolve and include the actual datum
+        // TODO: Implement datum resolution from provider or state
+        yield* Effect.logDebug(`[Assembly] Found datum hash UTxO (resolution not yet implemented)`)
       }
+      // Inline datums (InlineDatum) are NOT added to plutusData - they're already in the UTxO
+    }
+
+    // Compute scriptDataHash if there are Plutus scripts (redeemers present)
+    let scriptDataHash: ReturnType<typeof hashScriptData> | undefined
+    if (redeemers.length > 0) {
+      // Get config to access provider for full protocol parameters
+      const config = yield* TxBuilderConfigTag
+
+      if (!config.provider) {
+        throw new TransactionBuilderError({
+          message:
+            "Script transactions require a provider to fetch full protocol parameters for scriptDataHash calculation",
+          cause: { redeemerCount: redeemers.length }
+        })
+      }
+
+      // Fetch full protocol params from provider (includes cost models)
+      const fullProtocolParams = yield* config.provider.Effect.getProtocolParameters().pipe(
+        Effect.mapError(
+          (providerError) =>
+            new TransactionBuilderError({
+              message: `Failed to fetch full protocol parameters for scriptDataHash calculation: ${providerError.message}`,
+              cause: providerError
+            })
+        )
+      )
+
+      // Only include cost models for Plutus versions actually used in the transaction
+      // The scriptDataHash must use the same languages as the node will compute
+      // Check both witness set scripts AND reference scripts
+      let hasPlutusV1 = plutusV1Scripts.length > 0
+      let hasPlutusV2 = plutusV2Scripts.length > 0
+      let hasPlutusV3 = plutusV3Scripts.length > 0
+
+      // Also check reference inputs for Plutus scripts
+      for (const refUtxo of state.referenceInputs) {
+        if (refUtxo.scriptRef) {
+          switch (refUtxo.scriptRef._tag) {
+            case "PlutusV1":
+              hasPlutusV1 = true
+              break
+            case "PlutusV2":
+              hasPlutusV2 = true
+              break
+            case "PlutusV3":
+              hasPlutusV3 = true
+              break
+          }
+        }
+      }
+
+      const plutusV1Costs = hasPlutusV1
+        ? Object.values(fullProtocolParams.costModels.PlutusV1).map((v) => BigInt(v))
+        : [] // Empty array = not included in language_views
+      const plutusV2Costs = hasPlutusV2
+        ? Object.values(fullProtocolParams.costModels.PlutusV2).map((v) => BigInt(v))
+        : [] // Empty array = not included in language_views
+      const plutusV3Costs = hasPlutusV3
+        ? Object.values(fullProtocolParams.costModels.PlutusV3).map((v) => BigInt(v))
+        : [] // Empty array = not included in language_views
+
+      yield* Effect.logDebug(`[Assembly] Cost models included: V1=${hasPlutusV1}, V2=${hasPlutusV2}, V3=${hasPlutusV3}`)
+
+      const costModels = new CostModel.CostModels({
+        PlutusV1: new CostModel.CostModel({ costs: plutusV1Costs }),
+        PlutusV2: new CostModel.CostModel({ costs: plutusV2Costs }),
+        PlutusV3: new CostModel.CostModel({ costs: plutusV3Costs })
+      })
+
+      // Compute the hash of script data (redeemers + optional datums + cost models)
+      const buildOpts = yield* BuildOptionsTag
+      const scriptDataFmt = buildOpts.scriptDataFormat ?? "array"
+      scriptDataHash = hashScriptData(
+        redeemers,
+        costModels,
+        plutusDataArray.length > 0 ? plutusDataArray : undefined,
+        scriptDataFmt
+      )
+      yield* Effect.logDebug(
+        `[Assembly] Computed scriptDataHash (format=${scriptDataFmt}): ${scriptDataHash.hash.toString()}`
+      )
     }
 
     yield* Effect.logDebug(`[Assembly] WitnessSet populated:`)
+    yield* Effect.logDebug(`  - PlutusV1 scripts: ${plutusV1Scripts.length}`)
     yield* Effect.logDebug(`  - PlutusV2 scripts: ${plutusV2Scripts.length}`)
+    yield* Effect.logDebug(`  - PlutusV3 scripts: ${plutusV3Scripts.length}`)
     yield* Effect.logDebug(`  - Redeemers: ${redeemers.length}`)
     yield* Effect.logDebug(`  - Plutus data: ${plutusDataArray.length}`)
+
+    // Create TransactionBody with calculated fee and scriptDataHash
+    // Build certificates array (NonEmptyArray or undefined)
+    const certificates =
+      state.certificates.length > 0
+        ? (state.certificates as [Certificate.Certificate, ...Array<Certificate.Certificate>])
+        : undefined
+
+    // Build withdrawals (Withdrawals object or undefined)
+    const withdrawals =
+      state.withdrawals.size > 0
+        ? new Withdrawals.Withdrawals({ withdrawals: state.withdrawals as Map<RewardAccount.RewardAccount, bigint> })
+        : undefined
+
+    // Convert validity interval from Unix time to slots
+    // Use resolved slot config from BuildOptionsTag (respects BuildOptions > TxBuilderConfig > network default priority)
+    const buildOptions = yield* BuildOptionsTag
+    const slotConfig = buildOptions.slotConfig!
+
+    let ttl: bigint | undefined
+    let validityIntervalStart: bigint | undefined
+
+    if (state.validity?.to !== undefined) {
+      ttl = Time.unixTimeToSlot(state.validity.to, slotConfig)
+      yield* Effect.logDebug(`[Assembly] Validity TTL: ${ttl} (from unix ${state.validity.to})`)
+    }
+    if (state.validity?.from !== undefined) {
+      validityIntervalStart = Time.unixTimeToSlot(state.validity.from, slotConfig)
+      yield* Effect.logDebug(`[Assembly] Validity start: ${validityIntervalStart} (from unix ${state.validity.from})`)
+    }
+
+    // Build required signers (NonEmptyArray or undefined)
+    const requiredSigners =
+      state.requiredSigners.length > 0
+        ? (state.requiredSigners as [KeyHash.KeyHash, ...Array<KeyHash.KeyHash>])
+        : undefined
+
+    if (requiredSigners) {
+      yield* Effect.logDebug(`[Assembly] Required signers: ${requiredSigners.length}`)
+    }
+
+    // Compute auxiliary data hash if auxiliary data is present
+    let auxiliaryDataHash: ReturnType<typeof hashAuxiliaryData> | undefined
+    if (state.auxiliaryData) {
+      auxiliaryDataHash = hashAuxiliaryData(state.auxiliaryData)
+      yield* Effect.logDebug(`[Assembly] Computed auxiliaryDataHash: ${auxiliaryDataHash.toString()}`)
+    }
+
+    const body = new TransactionBody.TransactionBody({
+      inputs: inputs as Array<TransactionInput.TransactionInput>,
+      outputs: transactionOutputs,
+      fee, // Now using actual calculated fee, not placeholder
+      ttl, // Transaction expiration slot
+      validityIntervalStart, // Transaction valid-from slot
+      collateralInputs, // Collateral inputs from Collateral phase
+      collateralReturn, // Collateral return output from Collateral phase
+      totalCollateral, // Total collateral amount from Collateral phase
+      referenceInputs, // Reference inputs for reading on-chain data (undefined if none)
+      mint: state.mint && state.mint.map.size > 0 ? state.mint : undefined, // Mint field from minting operations
+      scriptDataHash, // Hash of redeemers + datums + cost models (required for Plutus scripts)
+      auxiliaryDataHash, // Hash of auxiliary data (required when metadata is present)
+      certificates, // Certificates for staking operations
+      withdrawals, // Withdrawals for claiming staking rewards
+      requiredSigners, // Extra signers required for script validation
+      votingProcedures: state.votingProcedures, // Voting procedures for governance voting
+      proposalProcedures: state.proposalProcedures // Proposal procedures for governance proposals
+    })
 
     // Create witness set with scripts and redeemers
     const witnessSet = new TransactionWitnessSet.TransactionWitnessSet({
@@ -655,7 +824,7 @@ export const assembleTransaction = (
       body,
       witnessSet,
       isValid: true, // Assume valid until script evaluation proves otherwise
-      auxiliaryData: null // Will be set if metadata operations added
+      auxiliaryData: state.auxiliaryData ?? null
     })
 
     return transaction
@@ -663,7 +832,7 @@ export const assembleTransaction = (
     Effect.mapError(
       (error) =>
         new TransactionBuilderError({
-          message: "Failed to assemble transaction",
+          message: `Failed to assemble transaction: ${error.message}`,
           cause: error
         })
     )
@@ -699,7 +868,7 @@ export const calculateTransactionSize = (
     Effect.mapError(
       (error) =>
         new TransactionBuilderError({
-          message: "Failed to calculate transaction size",
+          message: `Failed to calculate transaction size: ${error.message}`,
           cause: error
         })
     )
@@ -733,10 +902,10 @@ export const calculateMinimumFee = (
  * @category fee-calculation
  * @internal
  */
-const extractPaymentKeyHash = (address: string): Effect.Effect<Uint8Array | null, TransactionBuilderError> =>
+export const extractPaymentKeyHash = (address: string): Effect.Effect<Uint8Array | null, TransactionBuilderError> =>
   Effect.gen(function* () {
     const addressStructure = yield* Effect.try({
-      try: () => Address.toCoreAddress(address),
+      try: () => CoreAddress.fromBech32(address),
       catch: (error) =>
         new TransactionBuilderError({
           message: `Failed to parse address ${address}`,
@@ -751,6 +920,22 @@ const extractPaymentKeyHash = (address: string): Effect.Effect<Uint8Array | null
 
     return null
   })
+
+/**
+ * Extract payment key hash from a Core Address.
+ * Returns null if address has script credential or no payment credential.
+ *
+ * @since 2.0.0
+ * @category fee-calculation
+ * @internal
+ */
+const extractPaymentKeyHashFromCore = (address: CoreAddress.Address): Uint8Array | null => {
+  // Check if payment credential is a KeyHash
+  if (address.paymentCredential._tag === "KeyHash" && address.paymentCredential.hash) {
+    return address.paymentCredential.hash
+  }
+  return null
+}
 
 /**
  * Build a fake VKeyWitness for fee estimation.
@@ -800,22 +985,26 @@ const buildFakeVKeyWitness = (
  * Build a fake witness set for fee estimation from transaction inputs.
  * Extracts unique payment key hashes from input addresses and creates
  * fake witnesses to accurately estimate witness set size in CBOR.
+ * Includes any attached scripts from builder state for accurate size estimation.
  *
  * @since 2.0.0
  * @category fee-calculation
  */
 export const buildFakeWitnessSet = (
-  inputUtxos: ReadonlyArray<UTxO.UTxO>
-): Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, TransactionBuilderError> =>
+  inputUtxos: ReadonlyArray<CoreUTxO.UTxO>
+): Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, TransactionBuilderError, TxContext> =>
   Effect.gen(function* () {
-    // Extract unique key hashes from input addresses
+    const stateRef = yield* TxContext
+    const state = yield* Ref.get(stateRef)
+
+    // Extract unique key hashes from input addresses (Core Address)
     const keyHashesSet = new Set<string>()
     const keyHashes: Array<Uint8Array> = []
 
     for (const utxo of inputUtxos) {
-      const keyHash = yield* extractPaymentKeyHash(utxo.address)
+      const keyHash = extractPaymentKeyHashFromCore(utxo.address)
       if (keyHash) {
-        const keyHashHex = Buffer.from(keyHash).toString("hex")
+        const keyHashHex = Bytes.toHex(keyHash)
         if (!keyHashesSet.has(keyHashHex)) {
           keyHashesSet.add(keyHashHex)
           keyHashes.push(keyHash)
@@ -823,22 +1012,140 @@ export const buildFakeWitnessSet = (
       }
     }
 
-    // Build fake witnesses for each unique key hash
+    // Collect attached scripts from state and count required signers for native scripts
+    const nativeScripts: Array<NativeScripts.NativeScript> = []
+    const plutusV1Scripts: Array<PlutusV1.PlutusV1> = []
+    const plutusV2Scripts: Array<PlutusV2.PlutusV2> = []
+    const plutusV3Scripts: Array<PlutusV3.PlutusV3> = []
+
+    // Helper to add dummy witnesses for native script required signers
+    const addNativeScriptWitnesses = (script: NativeScripts.NativeScript) => {
+      const requiredSigners = NativeScripts.countRequiredSigners(script.script)
+      for (let i = 0; i < requiredSigners; i++) {
+        const dummyKeyHash = new Uint8Array(28)
+        // Fill with unique pattern: 0xFF prefix + counter to distinguish from real keys
+        dummyKeyHash[0] = 0xff
+        dummyKeyHash[1] = (keyHashesSet.size + i) & 0xff
+        const dummyHashHex = Bytes.toHex(dummyKeyHash)
+
+        // Only add if not already in the set
+        if (!keyHashesSet.has(dummyHashHex)) {
+          keyHashesSet.add(dummyHashHex)
+          keyHashes.push(dummyKeyHash)
+        }
+      }
+      return requiredSigners
+    }
+
+    for (const script of state.scripts.values()) {
+      switch (script._tag) {
+        case "NativeScript": {
+          nativeScripts.push(script)
+          // Count required signers for this native script and add fake witnesses
+          const requiredSigners = addNativeScriptWitnesses(script)
+          yield* Effect.logDebug(`[buildFakeWitnessSet] Native script requires ${requiredSigners} signers`)
+          break
+        }
+        case "PlutusV1":
+          plutusV1Scripts.push(script)
+          break
+        case "PlutusV2":
+          plutusV2Scripts.push(script)
+          break
+        case "PlutusV3":
+          plutusV3Scripts.push(script)
+          break
+      }
+    }
+
+    // Also count required signers from reference scripts (scripts in referenceInputs)
+    for (const refUtxo of state.referenceInputs) {
+      if (refUtxo.scriptRef && refUtxo.scriptRef._tag === "NativeScript") {
+        const requiredSigners = addNativeScriptWitnesses(refUtxo.scriptRef)
+        yield* Effect.logDebug(`[buildFakeWitnessSet] Reference native script requires ${requiredSigners} signers`)
+      }
+    }
+
+    // Build fake witnesses for each unique key hash (inputs + native script signers)
     const vkeyWitnesses: Array<TransactionWitnessSet.VKeyWitness> = []
     for (const keyHash of keyHashes) {
       const witness = yield* buildFakeVKeyWitness(keyHash)
       vkeyWitnesses.push(witness)
     }
 
+    // Add fake witnesses for certificates that require key signatures
+    // Certificates like RegCert, UnregCert, StakeDelegation etc. require the stake key to sign
+    for (const cert of state.certificates) {
+      let credentialHash: Uint8Array | undefined
+
+      // Extract credential from certificate types that require signing
+      if ("stakeCredential" in cert && cert.stakeCredential._tag === "KeyHash") {
+        credentialHash = cert.stakeCredential.hash
+      }
+
+      if (credentialHash) {
+        const hashHex = Bytes.toHex(credentialHash)
+        if (!keyHashesSet.has(hashHex)) {
+          keyHashesSet.add(hashHex)
+          const witness = yield* buildFakeVKeyWitness(credentialHash)
+          vkeyWitnesses.push(witness)
+        }
+      }
+    }
+
+    // Add fake witnesses for withdrawals that require key signatures
+    for (const [rewardAccount, _amount] of state.withdrawals) {
+      // RewardAccount has stakeCredential property
+      const credential = rewardAccount.stakeCredential
+      if (credential._tag === "KeyHash") {
+        const hashHex = Bytes.toHex(credential.hash)
+        if (!keyHashesSet.has(hashHex)) {
+          keyHashesSet.add(hashHex)
+          const witness = yield* buildFakeVKeyWitness(credential.hash)
+          vkeyWitnesses.push(witness)
+        }
+      }
+    }
+
+    // Add fake witnesses for required signers (from addSigner operation)
+    // These key hashes are explicitly required to sign the transaction
+    for (const keyHash of state.requiredSigners) {
+      const hashHex = Bytes.toHex(keyHash.hash)
+      if (!keyHashesSet.has(hashHex)) {
+        keyHashesSet.add(hashHex)
+        const witness = yield* buildFakeVKeyWitness(keyHash.hash)
+        vkeyWitnesses.push(witness)
+      }
+    }
+
+    // Build fake redeemers from state.redeemers for accurate size estimation
+    // Redeemers contribute to transaction size and must be included in fee calculation
+    const fakeRedeemers: Array<Redeemer.Redeemer> = []
+    for (const [_key, redeemerData] of state.redeemers) {
+      // Use placeholder exUnits if not yet evaluated (will be updated after UPLC evaluation)
+      const exUnits = redeemerData.exUnits ?? { mem: 0n, steps: 0n }
+
+      // Create a redeemer with index 0 - the actual index will be computed in assembly
+      // For fee calculation, we just need accurate CBOR size estimation
+      fakeRedeemers.push(
+        new Redeemer.Redeemer({
+          tag: redeemerData.tag,
+          index: 0n, // Placeholder, will be set correctly in assembly
+          data: redeemerData.data,
+          exUnits: new Redeemer.ExUnits({ mem: exUnits.mem, steps: exUnits.steps })
+        })
+      )
+    }
+
     return new TransactionWitnessSet.TransactionWitnessSet({
       vkeyWitnesses,
-      nativeScripts: [],
+      nativeScripts,
       bootstrapWitnesses: [],
-      plutusV1Scripts: [],
+      plutusV1Scripts,
       plutusData: [],
-      redeemers: [],
-      plutusV2Scripts: [],
-      plutusV3Scripts: []
+      redeemers: fakeRedeemers,
+      plutusV2Scripts,
+      plutusV3Scripts
     })
   })
 
@@ -856,14 +1163,14 @@ export const buildFakeWitnessSet = (
  * @category fee-calculation
  */
 export const calculateFeeIteratively = (
-  inputUtxos: ReadonlyArray<UTxO.UTxO>,
+  inputUtxos: ReadonlyArray<CoreUTxO.UTxO>,
   inputs: ReadonlyArray<TransactionInput.TransactionInput>,
-  outputs: ReadonlyArray<UTxO.TxOutput>,
+  outputs: ReadonlyArray<TxOut.TransactionOutput>,
   redeemers: Map<
     string,
     {
-      readonly tag: "spend" | "mint" | "cert" | "reward"
-      readonly data: string
+      readonly tag: "spend" | "mint" | "cert" | "reward" | "vote"
+      readonly data: PlutusData.Data
       readonly exUnits?: { readonly mem: bigint; readonly steps: bigint }
     }
   >,
@@ -873,22 +1180,55 @@ export const calculateFeeIteratively = (
     priceMem?: number
     priceStep?: number
   }
-): Effect.Effect<bigint, TransactionBuilderError> =>
+): Effect.Effect<bigint, TransactionBuilderError, TxContext | BuildOptionsTag> =>
   Effect.gen(function* () {
-    // Build fake witness set once for accurate size estimation
-    const fakeWitnessSet = yield* buildFakeWitnessSet(inputUtxos)
+    // Get state to access mint field and collateral
+    const stateRef = yield* TxContext
+    const state = yield* Ref.get(stateRef)
 
-    // Convert SDK TxOutput outputs to core TransactionOutputs once
-    const transactionOutputs: Array<TxOut.TransactionOutput> = yield* Effect.all(
-      outputs.map((output) =>
-        txOutputToTransactionOutput({
-          address: output.address,
-          assets: output.assets,
-          datum: output.datumOption,
-          scriptRef: output.scriptRef
+    // Include collateral UTxOs in witness estimation - they require VKey witnesses too!
+    const allUtxosForWitnesses = state.collateral ? [...inputUtxos, ...state.collateral.inputs] : inputUtxos
+
+    // Build fake witness set once for accurate size estimation
+    const fakeWitnessSet = yield* buildFakeWitnessSet(allUtxosForWitnesses)
+
+    // Outputs are already Core TransactionOutputs
+    const transactionOutputs = outputs as Array<TxOut.TransactionOutput>
+
+    // Get mint field from state (if present)
+    const mint = state.mint && state.mint.map.size > 0 ? state.mint : undefined
+
+    // Get collateral from state (for script transactions)
+    let collateralInputs: Array.NonEmptyReadonlyArray<TransactionInput.TransactionInput> | undefined
+    let collateralReturn: TxOut.TransactionOutput | undefined
+    let totalCollateral: bigint | undefined
+    if (state.collateral) {
+      const builtCollateralInputs = yield* buildTransactionInputs(state.collateral.inputs)
+      // Only set collateralInputs if there's at least one input
+      if (builtCollateralInputs.length > 0) {
+        collateralInputs = builtCollateralInputs as Array.NonEmptyReadonlyArray<TransactionInput.TransactionInput>
+      }
+      collateralReturn = state.collateral.returnOutput
+      totalCollateral = state.collateral.totalAmount
+    }
+
+    // Check if Plutus scripts are present (need scriptDataHash for accurate size)
+    const hasPlutusScripts =
+      (fakeWitnessSet.plutusV1Scripts && fakeWitnessSet.plutusV1Scripts.length > 0) ||
+      (fakeWitnessSet.plutusV2Scripts && fakeWitnessSet.plutusV2Scripts.length > 0) ||
+      (fakeWitnessSet.plutusV3Scripts && fakeWitnessSet.plutusV3Scripts.length > 0)
+
+    // Create placeholder scriptDataHash if Plutus scripts are present
+    // This is needed for accurate size estimation (32 bytes + CBOR overhead)
+    const placeholderScriptDataHash = hasPlutusScripts
+      ? new ScriptDataHash.ScriptDataHash({
+          hash: new Uint8Array(32) // Placeholder hash for size calculation
         })
-      )
-    )
+      : undefined
+
+    // Create placeholder auxiliaryDataHash if auxiliary data is present
+    // This is needed for accurate size estimation (32 bytes + CBOR overhead)
+    const placeholderAuxiliaryDataHash = state.auxiliaryData ? hashAuxiliaryData(state.auxiliaryData) : undefined
 
     let currentFee = 0n
     let previousSize = 0
@@ -896,26 +1236,93 @@ export const calculateFeeIteratively = (
     let iterations = 0
     const maxIterations = 10 // Increase to ensure convergence
 
+    // Build certificates array for size estimation (NonEmptyArray or undefined)
+    const certificates =
+      state.certificates.length > 0
+        ? (state.certificates as [Certificate.Certificate, ...Array<Certificate.Certificate>])
+        : undefined
+
+    // Build withdrawals for size estimation
+    const withdrawals =
+      state.withdrawals.size > 0 ? new Withdrawals.Withdrawals({ withdrawals: state.withdrawals }) : undefined
+
+    // Build requiredSigners for size estimation (NonEmptyArray or undefined)
+    const requiredSigners =
+      state.requiredSigners.length > 0
+        ? (state.requiredSigners as [KeyHash.KeyHash, ...Array<KeyHash.KeyHash>])
+        : undefined
+
+    // Build referenceInputs for size estimation
+    // Reference inputs add to transaction size and must be included in fee calculation
+    let referenceInputsForFee:
+      | readonly [TransactionInput.TransactionInput, ...Array<TransactionInput.TransactionInput>]
+      | undefined
+    if (state.referenceInputs.length > 0) {
+      const refInputs = yield* buildTransactionInputs(state.referenceInputs)
+      referenceInputsForFee = refInputs as readonly [
+        TransactionInput.TransactionInput,
+        ...Array<TransactionInput.TransactionInput>
+      ]
+    }
+
+    // Convert validity interval to slots for fee calculation
+    // Validity fields affect transaction size and must be included
+    const buildOptions = yield* BuildOptionsTag
+    const slotConfig = buildOptions.slotConfig!
+    let ttl: bigint | undefined
+    let validityIntervalStart: bigint | undefined
+    if (state.validity?.to !== undefined) {
+      ttl = Time.unixTimeToSlot(state.validity.to, slotConfig)
+    }
+    if (state.validity?.from !== undefined) {
+      validityIntervalStart = Time.unixTimeToSlot(state.validity.from, slotConfig)
+    }
+
     while (iterations < maxIterations) {
       // Build transaction with current fee estimate
       const body = new TransactionBody.TransactionBody({
         inputs: inputs as Array<TransactionInput.TransactionInput>,
         outputs: transactionOutputs,
-        fee: currentFee
+        fee: currentFee,
+        ttl, // Include TTL for accurate size calculation
+        validityIntervalStart, // Include validity start for accurate size calculation
+        mint, // Include mint field for accurate size calculation
+        scriptDataHash: placeholderScriptDataHash, // Include scriptDataHash for accurate size
+        auxiliaryDataHash: placeholderAuxiliaryDataHash, // Include auxiliaryDataHash for accurate size
+        collateralInputs, // Include collateral for accurate size
+        collateralReturn, // Include collateral return for accurate size
+        totalCollateral, // Include total collateral for accurate size
+        certificates, // Include certificates for accurate size calculation
+        withdrawals, // Include withdrawals for accurate size calculation
+        requiredSigners, // Include requiredSigners for accurate size calculation
+        referenceInputs: referenceInputsForFee, // Include reference inputs for accurate size calculation
+        votingProcedures: state.votingProcedures, // Include voting procedures for accurate size calculation
+        proposalProcedures: state.proposalProcedures // Include proposal procedures for accurate size calculation
       })
 
       const transaction = new Transaction.Transaction({
         body,
         witnessSet: fakeWitnessSet, // Use fake witness set for accurate size
         isValid: true,
-        auxiliaryData: null
+        auxiliaryData: state.auxiliaryData ?? null
       })
 
       // Calculate size
       const size = yield* calculateTransactionSize(transaction)
 
-      // Calculate base fee based on size
-      const baseFee = calculateMinimumFee(size, {
+      // Add reference script sizes to transaction size for base fee calculation
+      // Despite ADR docs, actual node behavior includes ref scripts in tx size for base fee
+      let refScriptSize = 0
+      for (const utxo of state.referenceInputs) {
+        if (utxo.scriptRef) {
+          const scriptBytes = CoreScript.toCBOR(utxo.scriptRef).length
+          refScriptSize += scriptBytes
+        }
+      }
+      const sizeWithRefScripts = size + refScriptSize
+
+      // Calculate base fee based on size including reference scripts
+      const baseFee = calculateMinimumFee(sizeWithRefScripts, {
         minFeeCoefficient: protocolParams.minFeeCoefficient,
         minFeeConstant: protocolParams.minFeeConstant
       })
@@ -958,7 +1365,7 @@ export const calculateFeeIteratively = (
     Effect.mapError(
       (error) =>
         new TransactionBuilderError({
-          message: "Fee calculation failed to converge",
+          message: `Fee calculation failed to converge: ${error.message}`,
           cause: error
         })
     )
@@ -978,42 +1385,45 @@ export const calculateFeeIteratively = (
  * @category fee-calculation
  */
 export const verifyTransactionBalance = (
-  selectedUtxos: ReadonlyArray<UTxO.UTxO>,
-  outputs: ReadonlyArray<UTxO.TxOutput>,
+  selectedUtxos: ReadonlyArray<CoreUTxO.UTxO>,
+  outputs: ReadonlyArray<TxOut.TransactionOutput>,
   fee: bigint
 ): { sufficient: boolean; shortfall: bigint; change: bigint } => {
-  // Sum all input assets
-  const totalInputAssets = selectedUtxos.reduce((acc, utxo) => Assets.add(acc, utxo.assets), Assets.empty())
+  // Sum all input assets using Core Assets
+  const totalInputAssets = selectedUtxos.reduce((acc, utxo) => CoreAssets.merge(acc, utxo.assets), CoreAssets.zero)
 
-  // Sum all output assets
-  const totalOutputAssets = outputs.reduce((acc, output) => Assets.add(acc, output.assets), Assets.empty())
+  // Sum all output assets using Core Assets
+  const totalOutputAssets = outputs.reduce((acc, output) => CoreAssets.merge(acc, output.assets), CoreAssets.zero)
 
   // Add fee to required lovelace
-  const requiredAssets = Assets.add(totalOutputAssets, Assets.fromLovelace(fee))
+  const requiredAssets = CoreAssets.withLovelace(totalOutputAssets, totalOutputAssets.lovelace + fee)
 
   // Calculate balance for ALL assets: inputs - (outputs + fee)
-  const balance = Assets.subtract(totalInputAssets, requiredAssets)
+  const balance = CoreAssets.subtract(totalInputAssets, requiredAssets)
 
   // Check if ANY asset is negative (insufficient)
   let hasShortfall = false
   let lovelaceShortfall = 0n
 
   // Check lovelace
-  const balanceLovelace = Assets.getAsset(balance, "lovelace")
+  const balanceLovelace = balance.lovelace
   if (balanceLovelace < 0n) {
     hasShortfall = true
     lovelaceShortfall = -balanceLovelace
   }
 
-  // Check all native assets
-  for (const [unit, amount] of Object.entries(balance)) {
-    if (unit !== "lovelace" && amount < 0n) {
-      hasShortfall = true
-      // For native asset shortfalls, we still return lovelace shortfall
-      // since coin selection will need to find UTxOs with both lovelace AND the missing asset
-      // Add some lovelace buffer to encourage selection of UTxOs with native assets
-      lovelaceShortfall = lovelaceShortfall > 0n ? lovelaceShortfall : 100_000n
-      break
+  // Check all native assets using Core Assets helpers
+  for (const unit of CoreAssets.getUnits(balance)) {
+    if (unit !== "lovelace") {
+      const amount = CoreAssets.getByUnit(balance, unit)
+      if (amount < 0n) {
+        hasShortfall = true
+        // For native asset shortfalls, we still return lovelace shortfall
+        // since coin selection will need to find UTxOs with both lovelace AND the missing asset
+        // Add some lovelace buffer to encourage selection of UTxOs with native assets
+        lovelaceShortfall = lovelaceShortfall > 0n ? lovelaceShortfall : 100_000n
+        break
+      }
     }
   }
 
@@ -1036,20 +1446,20 @@ export const verifyTransactionBalance = (
  * @category validation
  */
 export const validateTransactionBalance = (params: {
-  totalInputAssets: Assets.Assets
-  totalOutputAssets: Assets.Assets
+  totalInputAssets: CoreAssets.Assets
+  totalOutputAssets: CoreAssets.Assets
   fee: bigint
 }): Effect.Effect<void, TransactionBuilderError> =>
   Effect.gen(function* () {
     const { fee, totalInputAssets, totalOutputAssets } = params
 
     // Calculate total outputs including fee (outputs + fee)
-    const totalRequired = Assets.add(totalOutputAssets, Assets.fromLovelace(fee))
+    const totalRequired = CoreAssets.withLovelace(totalOutputAssets, totalOutputAssets.lovelace + fee)
 
-    // Check each asset using Assets.getUnits and Assets.getAsset helpers
-    for (const unit of Assets.getUnits(totalRequired)) {
-      const requiredAmount = Assets.getAsset(totalRequired, unit)
-      const availableAmount = Assets.getAsset(totalInputAssets, unit)
+    // Check each asset using Core Assets helpers
+    for (const unit of CoreAssets.getUnits(totalRequired)) {
+      const requiredAmount = CoreAssets.getByUnit(totalRequired, unit)
+      const availableAmount = CoreAssets.getByUnit(totalInputAssets, unit)
 
       if (availableAmount < requiredAmount) {
         const shortfall = requiredAmount - availableAmount
@@ -1078,18 +1488,19 @@ export const validateTransactionBalance = (params: {
  * @category validation
  */
 export const calculateLeftoverAssets = (params: {
-  totalInputAssets: Assets.Assets
-  totalOutputAssets: Assets.Assets
+  totalInputAssets: CoreAssets.Assets
+  totalOutputAssets: CoreAssets.Assets
   fee: bigint
-}): Assets.Assets => {
+}): CoreAssets.Assets => {
   const { fee, totalInputAssets, totalOutputAssets } = params
 
-  // Start with inputs, subtract outputs and fee using Assets helpers
-  const afterOutputs = Assets.subtract(totalInputAssets, totalOutputAssets)
-  const leftover = Assets.subtract(afterOutputs, Assets.fromLovelace(fee))
+  // Start with inputs, subtract outputs using Core Assets
+  const afterOutputs = CoreAssets.subtract(totalInputAssets, totalOutputAssets)
+  // Subtract fee from lovelace
+  const leftover = CoreAssets.withLovelace(afterOutputs, afterOutputs.lovelace - fee)
 
-  // Filter out zero or negative amounts
-  return Assets.filter(leftover, (_unit, amount) => amount > 0n)
+  // Filter out zero or negative amounts using Core Assets filter
+  return CoreAssets.filter(leftover, (_unit, amount) => amount > 0n)
 }
 
 /**
@@ -1103,10 +1514,10 @@ export const calculateLeftoverAssets = (params: {
  * @category change
  */
 export const calculateMinimumUtxoLovelace = (params: {
-  address: string
-  assets: Assets.Assets
-  datum?: Datum.Datum
-  scriptRef?: any
+  address: CoreAddress.Address
+  assets: CoreAssets.Assets
+  datum?: DatumOption.DatumOption
+  scriptRef?: CoreScript.Script
   coinsPerUtxoByte: bigint
 }): Effect.Effect<bigint, TransactionBuilderError> =>
   Effect.gen(function* () {
@@ -1153,16 +1564,16 @@ export const calculateMinimumUtxoLovelace = (params: {
  * @category change
  */
 export const createChangeOutput = (params: {
-  leftoverAssets: Assets.Assets
-  changeAddress: string
+  leftoverAssets: CoreAssets.Assets
+  changeAddress: CoreAddress.Address
   coinsPerUtxoByte: bigint
   unfrackOptions?: UnfrackOptions
-}): Effect.Effect<ReadonlyArray<UTxO.TxOutput>, TransactionBuilderError> =>
+}): Effect.Effect<ReadonlyArray<TxOut.TransactionOutput>, TransactionBuilderError> =>
   Effect.gen(function* () {
     const { changeAddress, coinsPerUtxoByte, leftoverAssets, unfrackOptions } = params
 
     // If no leftover, no change needed
-    if (Assets.isEmpty(leftoverAssets)) {
+    if (CoreAssets.isEmpty(leftoverAssets)) {
       yield* Effect.logDebug(`[createChangeOutput] No leftover assets, skipping change`)
       return []
     }
@@ -1197,7 +1608,7 @@ export const createChangeOutput = (params: {
     })
 
     // Check if we have enough lovelace for change
-    const leftoverLovelace = Assets.getAsset(leftoverAssets, "lovelace")
+    const leftoverLovelace = leftoverAssets.lovelace
 
     yield* Effect.logDebug(
       `[createChangeOutput] Leftover: ${leftoverLovelace} lovelace, MinUTxO: ${minLovelace} lovelace`
@@ -1212,7 +1623,7 @@ export const createChangeOutput = (params: {
       return []
     }
 
-    // Create change output using SDK UTxO output creation
+    // Create change output using Core TransactionOutput
     const changeOutput = yield* makeTxOutput({
       address: changeAddress,
       assets: leftoverAssets

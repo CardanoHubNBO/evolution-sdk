@@ -12,7 +12,7 @@ Providers expose methods to query UTxOs, protocol parameters, delegation informa
 Retrieve current network parameters for fee calculation and transaction constraints:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -48,7 +48,7 @@ Query unspent transaction outputs by address, credential, unit, or reference.
 ### By Address
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -60,7 +60,9 @@ const client = createClient({
 });
 
 // Get all UTxOs at address
-const utxos = await client.getUtxos("addr1qxy...");
+const utxos = await client.getUtxos(
+  Address.fromBech32("addr1qxy8sclc58rsck0pzsc0v4skmqjwuqsqpwfcvrdldl5sjvvhyltp7fk0fmtmrlnykgmhnzcns2msa2cmpvllzgqd2azqhpv8e4")
+);
 
 // Calculate total ADA
 const totalLovelace = utxos.reduce(
@@ -84,7 +86,7 @@ utxos.forEach((utxo) => {
 Query UTxOs by payment credential instead of full address:
 
 ```typescript
-import { createClient, Credential } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -107,7 +109,7 @@ const utxos = await client.getUtxos(credential);
 Query UTxOs containing specific native asset:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -119,12 +121,12 @@ const client = createClient({
 });
 
 // Find UTxOs with specific token at address
-const policyId = "abc123...";
+const policyId = "abc123def456abc123def456abc123def456abc123def456abc123de7890";
 const assetName = "MyToken";
 const unit = policyId + assetName;
 
 const utxosWithToken = await client.getUtxosWithUnit(
-  "addr1qxy...",
+  Address.fromBech32("addr1qxy8sclc58rsck0pzsc0v4skmqjwuqsqpwfcvrdldl5sjvvhyltp7fk0fmtmrlnykgmhnzcns2msa2cmpvllzgqd2azqhpv8e4"),
   unit
 );
 
@@ -136,7 +138,7 @@ console.log("UTxOs with token:", utxosWithToken.length);
 Query specific UTxOs by transaction output reference:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -149,8 +151,14 @@ const client = createClient({
 
 // Query specific UTxOs
 const utxos = await client.getUtxosByOutRef([
-  { txHash: "abc123...", outputIndex: 0 },
-  { txHash: "def456...", outputIndex: 1 }
+  new TransactionInput.TransactionInput({
+    transactionId: TransactionHash.fromHex("abc123..."),
+    index: 0n
+  }),
+  new TransactionInput.TransactionInput({
+    transactionId: TransactionHash.fromHex("def456..."),
+    index: 1n
+  })
 ]);
 
 console.log("Found UTxOs:", utxos.length);
@@ -161,7 +169,7 @@ console.log("Found UTxOs:", utxos.length);
 Find a single UTxO by unique unit identifier:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -176,8 +184,8 @@ const client = createClient({
 const nftUnit = "policyId" + "tokenName";
 const utxo = await client.getUtxoByUnit(nftUnit);
 
-console.log("NFT found at:", utxo.address);
-console.log("Current owner UTxO:", utxo.txHash);
+console.log("NFT found at:", Address.toBech32(utxo.address));
+console.log("Current owner UTxO:", TransactionHash.toHex(utxo.transactionId));
 ```
 
 ## Delegation Queries
@@ -185,7 +193,7 @@ console.log("Current owner UTxO:", utxo.txHash);
 Query staking delegation and reward information:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -196,7 +204,7 @@ const client = createClient({
   }
 });
 
-const delegation = await client.getDelegation("stake1uxy...");
+const delegation = await client.getDelegation(RewardAddress.RewardAddress.make("stake1uxy..."));
 
 console.log("Delegated to pool:", delegation.poolId);
 console.log("Is delegated:", delegation.poolId !== undefined);
@@ -208,7 +216,7 @@ console.log("Rewards:", delegation.rewards);
 Retrieve datum content by hash:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -220,7 +228,7 @@ const client = createClient({
 });
 
 // Get datum from hash
-const datumHash = "abc123...";
+const datumHash = new DatumHash.DatumHash({ hash: Bytes.fromHex("abc123...") });
 const datumCbor = await client.getDatum(datumHash);
 
 console.log("Datum CBOR:", datumCbor);
@@ -233,7 +241,7 @@ console.log("Datum CBOR:", datumCbor);
 Calculate total balance across multiple addresses:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -244,17 +252,18 @@ const client = createClient({
   }
 });
 
-async function getPortfolioBalance(addresses: string[]) {
+async function getPortfolioBalance(addressesBech32: string[]) {
   const balances = await Promise.all(
-    addresses.map(async (address) => {
+    addressesBech32.map(async (addressBech32) => {
+      const address = Address.fromBech32(addressBech32);
       const utxos = await client.getUtxos(address);
       const lovelace = utxos.reduce(
-        (sum, utxo) => sum + (utxo.assets.lovelace ?? 0n),
+        (sum, utxo) => sum + utxo.assets.lovelace,
         0n
       );
       
       return {
-        address,
+        address: addressBech32,
         lovelace,
         ada: Number(lovelace) / 1_000_000
       };
@@ -281,7 +290,7 @@ async function getPortfolioBalance(addresses: string[]) {
 Find all holders of a specific token:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -298,18 +307,15 @@ async function getTokenHolders(
 ) {
   const holders = [];
   
-  for (const address of addresses) {
+  for (const addressBech32 of addresses) {
+    const address = Address.fromBech32(addressBech32);
     const utxos = await client.getUtxosWithUnit(address, tokenUnit);
     
     if (utxos.length > 0) {
-      const totalAmount = utxos.reduce((sum, utxo) => {
-        const amount = utxo.assets[tokenUnit] || 0n;
-        return sum + amount;
-      }, 0n);
-      
+      // Count UTxOs containing this token
       holders.push({
-        address,
-        amount: totalAmount,
+        address: addressBech32,
+        amount: BigInt(utxos.length),
         utxoCount: utxos.length
       });
     }
@@ -324,7 +330,7 @@ async function getTokenHolders(
 Check if addresses are delegated to specific pool:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -337,17 +343,17 @@ const client = createClient({
 
 async function checkPoolDelegation(
   rewardAddresses: string[],
-  targetPoolId: string
+  targetPoolIdHex: string
 ) {
   const results = await Promise.all(
     rewardAddresses.map(async (rewardAddress) => {
-      const delegation = await client.getDelegation(rewardAddress);
+      const delegation = await client.getDelegation(RewardAddress.RewardAddress.make(rewardAddress));
       
       return {
         rewardAddress,
-        delegatedToTarget: delegation.poolId === targetPoolId,
+        delegatedToTarget: delegation.poolId !== null && PoolKeyHash.toHex(delegation.poolId) === targetPoolIdHex,
         currentPool: delegation.poolId,
-        isDelegated: delegation.poolId !== undefined,
+        isDelegated: delegation.poolId !== null,
         rewards: delegation.rewards
       };
     })
@@ -362,7 +368,7 @@ async function checkPoolDelegation(
 Track NFT ownership across collection:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -380,9 +386,9 @@ async function getNFTOwnership(nftUnits: string[]) {
         const utxo = await client.getUtxoByUnit(unit);
         return {
           unit,
-          owner: utxo.address,
-          txHash: utxo.txHash,
-          outputIndex: utxo.outputIndex
+          owner: Address.toBech32(utxo.address),
+          txHash: TransactionHash.toHex(utxo.transactionId),
+          outputIndex: utxo.index
         };
       } catch (error: any) {
         return {
@@ -403,7 +409,7 @@ async function getNFTOwnership(nftUnits: string[]) {
 Handle query errors gracefully:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -414,8 +420,9 @@ const client = createClient({
   }
 });
 
-async function safeGetUtxos(address: string) {
+async function safeGetUtxos(addressBech32: string) {
   try {
+    const address = Address.fromBech32(addressBech32);
     const utxos = await client.getUtxos(address);
     return { success: true as const, utxos };
   } catch (error: any) {
@@ -426,7 +433,7 @@ async function safeGetUtxos(address: string) {
 
 async function safeGetDelegation(rewardAddress: string) {
   try {
-    const delegation = await client.getDelegation(rewardAddress);
+    const delegation = await client.getDelegation(RewardAddress.RewardAddress.make(rewardAddress));
     return { success: true as const, delegation };
   } catch (error: any) {
     // May fail if address not registered
@@ -440,7 +447,7 @@ async function safeGetDelegation(rewardAddress: string) {
 Optimize queries for better performance:
 
 ```typescript twoslash
-import { createClient } from "@evolution-sdk/evolution";
+import { Address, Bytes, Credential, DatumHash, PoolKeyHash, RewardAddress, TransactionHash, TransactionInput, createClient } from "@evolution-sdk/evolution";
 
 const client = createClient({
   network: "mainnet",
@@ -452,10 +459,12 @@ const client = createClient({
 });
 
 // Batch queries in parallel
-async function batchQuery(addresses: string[]) {
+async function batchQuery(addressesBech32: string[]) {
   // Good: parallel queries
   const results = await Promise.all(
-    addresses.map(addr => client.getUtxos(addr))
+    addressesBech32.map(addr => 
+      client.getUtxos(Address.fromBech32(addr))
+    )
   );
   
   return results;

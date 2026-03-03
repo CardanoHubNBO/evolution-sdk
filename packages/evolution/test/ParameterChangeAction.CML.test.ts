@@ -2,12 +2,12 @@ import * as CML from "@dcspark/cardano-multiplatform-lib-nodejs"
 import { FastCheck } from "effect"
 import { describe, expect, it } from "vitest"
 
-import * as Anchor from "../src/core/Anchor.js"
-import * as Coin from "../src/core/Coin.js"
-import * as GovernanceAction from "../src/core/GovernanceAction.js"
-import * as ProposalProcedure from "../src/core/ProposalProcedure.js"
-import * as ProtocolParams from "../src/core/ProtocolParamUpdate.js"
-import * as RewardAccount from "../src/core/RewardAccount.js"
+import * as Anchor from "../src/Anchor.js"
+import * as Coin from "../src/Coin.js"
+import * as GovernanceAction from "../src/GovernanceAction.js"
+import * as ProposalProcedure from "../src/ProposalProcedure.js"
+import * as ProtocolParams from "../src/ProtocolParamUpdate.js"
+import * as RewardAccount from "../src/RewardAccount.js"
 
 // Deterministic helper copied from other CML tests
 const generateTestRewardAccount = (seed: number = 42): RewardAccount.RewardAccount =>
@@ -84,7 +84,12 @@ describe("ParameterChangeAction CML Compatibility", () => {
         ppuArb,
         govArb,
         (deposit, rewardAccount, anchor, ppu, gov) => {
-          const evoProcedure = new ProposalProcedure.ProposalProcedure({ deposit, rewardAccount, governanceAction: gov, anchor })
+          const evoProcedure = new ProposalProcedure.ProposalProcedure({
+            deposit,
+            rewardAccount,
+            governanceAction: gov,
+            anchor
+          })
           const evoHex = ProposalProcedure.toCBORHex(evoProcedure)
           const cmlParsed = CML.ProposalProcedure.from_cbor_hex(evoHex)
           const cmlHex = cmlParsed.to_cbor_hex()

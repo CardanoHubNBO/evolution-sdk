@@ -1,10 +1,17 @@
 import type { Record } from "effect"
 import { Schema } from "effect"
 
-import type * as Assets from "../../Assets.js"
-import * as Script from "../../Script.js"
-import * as Unit from "../../Unit.js"
-import type * as UTxO from "../../UTxO.js"
+import * as CoreAddress from "../../../Address.js"
+import * as AssetName from "../../../AssetName.js"
+import type * as CoreAssets from "../../../Assets/index.js"
+import * as Bytes from "../../../Bytes.js"
+import * as PlutusData from "../../../Data.js"
+import type * as DatumOption from "../../../DatumOption.js"
+import * as NativeScripts from "../../../NativeScripts.js"
+import * as PolicyId from "../../../PolicyId.js"
+import type * as CoreScript from "../../../Script.js"
+import * as TransactionHash from "../../../TransactionHash.js"
+import type * as CoreUTxO from "../../../UTxO.js"
 
 export const JSONRPCSchema = <A, I, R>(schema: Schema.Schema<A, I, R>) =>
   Schema.Struct({
@@ -115,7 +122,7 @@ export const Delegation = Schema.NullOr(
 )
 
 type Script = {
-  language: "plutus:v1" | "plutus:v2" | "plutus:v3"
+  language: "native" | "plutus:v1" | "plutus:v2" | "plutus:v3"
   cbor: string
 }
 
@@ -146,61 +153,71 @@ export const RedeemerSchema = Schema.Struct({
   })
 }).annotations({ identifier: "RedeemerSchema" })
 
-export const toOgmiosUTxOs = (utxos: Array<UTxO.UTxO> | undefined): Array<OgmiosUTxO> => {
+export const toOgmiosUTxOs = (utxos: Array<CoreUTxO.UTxO> | undefined): Array<OgmiosUTxO> => {
   // NOTE: Ogmios only works with single encoding, not double encoding.
   // You will get the following error:
   // "Invalid request: couldn't decode Plutus script."
-  // TODO: Ensure the CBOR script is sent with single encoding.
-  const toOgmiosScript = (scriptRef: UTxO.UTxO["scriptRef"]): OgmiosUTxO["script"] | undefined => {
-    if (scriptRef) {
-      switch (scriptRef.type) {
+  const toOgmiosScript = (script: CoreScript.Script | undefined): OgmiosUTxO["script"] | undefined => {
+    if (script) {
+      // Script type directly tells us the language
+      switch (script._tag) {
+        case "NativeScript":
+          // For native scripts, encode the inner script structure
+          return { language: "native", cbor: NativeScripts.toCBORHex(script) }
         case "PlutusV1":
-          return {
-            language: "plutus:v1",
-            cbor: Script.applySingleCborEncoding(scriptRef.script)
-          }
+          // For Plutus scripts, send only the raw script bytes without CBOR envelope
+          // Ogmios v6 expects raw scripts without CBOR tags when using explicit JSON notation
+          return { language: "plutus:v1", cbor: Bytes.toHex(script.bytes) }
         case "PlutusV2":
-          return {
-            language: "plutus:v2",
-            cbor: Script.applySingleCborEncoding(scriptRef.script)
-          }
+          return { language: "plutus:v2", cbor: Bytes.toHex(script.bytes) }
         case "PlutusV3":
-          return {
-            language: "plutus:v3",
-            cbor: Script.applySingleCborEncoding(scriptRef.script)
-          }
-        default:
-          return undefined
+          return { language: "plutus:v3", cbor: Bytes.toHex(script.bytes) }
       }
     }
+    return undefined
   }
 
-  const toOgmiosAssets = (assets: Assets.Assets) => {
+  const toOgmiosAssets = (assets: CoreAssets.Assets): OgmiosAssets => {
     const newAssets: OgmiosAssets = {}
-    Object.entries(assets).forEach(([unit, amount]) => {
-      if (unit == "lovelace") return
-      const { assetName, policyId } = Unit.fromUnit(unit)
-      if (!newAssets[policyId]) {
-        newAssets[policyId] = {}
+    if (assets.multiAsset) {
+      for (const [policyId, assetMap] of assets.multiAsset.map.entries()) {
+        const policyIdHex = PolicyId.toHex(policyId)
+        if (!newAssets[policyIdHex]) {
+          newAssets[policyIdHex] = {}
+        }
+        for (const [assetName, quantity] of assetMap.entries()) {
+          const assetNameHex = AssetName.toHex(assetName)
+          newAssets[policyIdHex][assetNameHex || ""] = Number(quantity)
+        }
       }
-      return (newAssets[policyId][assetName ? assetName : ""] = Number(amount))
-    })
+    }
     return newAssets
+  }
+
+  const toOgmiosDatum = (datumOption: DatumOption.DatumOption | undefined): { datumHash?: string; datum?: string } => {
+    if (!datumOption) return {}
+    if (datumOption._tag === "DatumHash") {
+      return { datumHash: Bytes.toHex(datumOption.hash) }
+    }
+    if (datumOption._tag === "InlineDatum") {
+      // Convert PlutusData to hex CBOR
+      return { datum: PlutusData.toCBORHex(datumOption.data) }
+    }
+    return {}
   }
 
   return (utxos || []).map(
     (utxo): OgmiosUTxO => ({
       transaction: {
-        id: utxo.txHash
+        id: TransactionHash.toHex(utxo.transactionId)
       },
-      index: utxo.outputIndex,
-      address: utxo.address,
+      index: Number(utxo.index),
+      address: CoreAddress.toBech32(utxo.address),
       value: {
-        ada: { lovelace: Number(utxo.assets["lovelace"]) },
+        ada: { lovelace: Number(utxo.assets.lovelace) },
         ...toOgmiosAssets(utxo.assets)
       },
-      datumHash: utxo.datumOption?.type === "datumHash" ? utxo.datumOption.hash : undefined,
-      datum: utxo.datumOption?.type === "inlineDatum" ? utxo.datumOption.inline : undefined,
+      ...toOgmiosDatum(utxo.datumOption),
       script: toOgmiosScript(utxo.scriptRef)
     })
   )

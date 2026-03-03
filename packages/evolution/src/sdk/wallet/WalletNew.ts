@@ -1,11 +1,12 @@
 import { Data, type Effect } from "effect"
 
-import type * as Transaction from "../../core/Transaction.js"
-import type * as TransactionWitnessSet from "../../core/TransactionWitnessSet.js"
-import type * as Address from "../Address.js"
-import type * as RewardAddress from "../RewardAddress.js"
+import type * as CoreAddress from "../../Address.js"
+import type * as RewardAddress from "../../RewardAddress.js"
+import type * as Transaction from "../../Transaction.js"
+import type * as TransactionHash from "../../TransactionHash.js"
+import type * as TransactionWitnessSet from "../../TransactionWitnessSet.js"
+import type * as CoreUTxO from "../../UTxO.js"
 import type { EffectToPromiseAPI } from "../Type.js"
-import type * as UTxO from "../UTxO.js"
 
 /**
  * Error class for wallet-related operations.
@@ -55,7 +56,7 @@ export type Network = "Mainnet" | "Testnet" | "Custom"
  * @category model
  */
 export interface ReadOnlyWalletEffect {
-  readonly address: () => Effect.Effect<Address.Address, WalletError>
+  readonly address: () => Effect.Effect<CoreAddress.Address, WalletError>
   readonly rewardAddress: () => Effect.Effect<RewardAddress.RewardAddress | null, WalletError>
 }
 
@@ -82,14 +83,15 @@ export interface SigningWalletEffect extends ReadOnlyWalletEffect {
   /**
    * Sign a transaction given its structured representation. UTxOs required for correctness
    * (e.g. to determine required signers) must be supplied by the caller (client) and not
-   * fetched internally.
+   * fetched internally. Reference UTxOs are used to extract required signers from native scripts
+   * that are used via reference inputs.
    */
   readonly signTx: (
     tx: Transaction.Transaction | string,
-    context?: { utxos?: ReadonlyArray<UTxO.UTxO> }
+    context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
   ) => Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, WalletError>
   readonly signMessage: (
-    address: Address.Address | RewardAddress.RewardAddress,
+    address: CoreAddress.Address | RewardAddress.RewardAddress,
     payload: Payload
   ) => Effect.Effect<SignedMessage, WalletError>
 }
@@ -134,17 +136,19 @@ export interface WalletApi {
 export interface ApiWalletEffect extends ReadOnlyWalletEffect {
   readonly signTx: (
     tx: Transaction.Transaction | string,
-    context?: { utxos?: ReadonlyArray<UTxO.UTxO> }
+    context?: { utxos?: ReadonlyArray<CoreUTxO.UTxO>; referenceUtxos?: ReadonlyArray<CoreUTxO.UTxO> }
   ) => Effect.Effect<TransactionWitnessSet.TransactionWitnessSet, WalletError>
   readonly signMessage: (
-    address: Address.Address | RewardAddress.RewardAddress,
+    address: CoreAddress.Address | RewardAddress.RewardAddress,
     payload: Payload
   ) => Effect.Effect<SignedMessage, WalletError>
   /**
    * Submit transaction directly through the wallet API.
    * API wallets can submit without requiring a separate provider.
    */
-  readonly submitTx: (tx: Transaction.Transaction | string) => Effect.Effect<string, WalletError>
+  readonly submitTx: (
+    tx: Transaction.Transaction | string
+  ) => Effect.Effect<TransactionHash.TransactionHash, WalletError>
 }
 
 /**
@@ -184,10 +188,7 @@ export declare function makeWalletFromSeed(
  * @since 2.0.0
  * @category constructors
  */
-export declare function makeWalletFromPrivateKey(
-  network: Network,
-  privateKeyBech32: string
-): SigningWallet
+export declare function makeWalletFromPrivateKey(network: Network, privateKeyBech32: string): SigningWallet
 
 /**
  * Create an API wallet from a CIP-30 wallet extension.
@@ -205,7 +206,4 @@ export declare function makeWalletFromAPI(api: WalletApi): ApiWallet
  * @since 2.0.0
  * @category constructors
  */
-export declare function makeWalletFromAddress(
-  network: Network,
-  address: Address.Address
-): ReadOnlyWallet
+export declare function makeWalletFromAddress(network: Network, address: CoreAddress.Address): ReadOnlyWallet

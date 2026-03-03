@@ -1,6 +1,6 @@
 ---
 title: sdk/builders/TransactionResult.ts
-nav_order: 157
+nav_order: 152
 parent: Modules
 ---
 
@@ -59,7 +59,7 @@ with fake witnesses for size validation.
 
 **Signature**
 
-````ts
+```ts
 export interface TransactionResultBase {
   /**
    * Get the unsigned transaction.
@@ -69,16 +69,6 @@ export interface TransactionResultBase {
    *
    * @returns Promise resolving to the unsigned transaction
    *
-   * @example
-   * ```typescript
-   * const result = await readOnlyClient.newTx()
-   *   .payToAddress({ address: "addr...", lovelace: 5_000_000n })
-   *   .build()
-   *
-   * const unsignedTx = await result.toTransaction()
-   * const txCbor = Transaction.toCBORHex(unsignedTx)
-   * // Export for external signing
-   * ```
    *
    * @since 2.0.0
    * @category accessors
@@ -107,15 +97,6 @@ export interface TransactionResultBase {
    *
    * @returns Promise resolving to the transaction fee in lovelace
    *
-   * @example
-   * ```typescript
-   * const result = await client.newTx()
-   *   .payToAddress({ address: "addr...", lovelace: 5_000_000n })
-   *   .build()
-   *
-   * const fee = await result.estimateFee()
-   * console.log(`Transaction fee: ${fee} lovelace`)
-   * ```
    *
    * @since 2.0.0
    * @category accessors
@@ -155,6 +136,6 @@ export interface TransactionResultBase {
     readonly estimateFee: () => Effect.Effect<bigint, TransactionBuilderError>
   }
 }
-````
+```
 
 Added in v2.0.0
